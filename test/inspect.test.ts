@@ -260,3 +260,30 @@ test("a high-scoring request locally blocks the IP, a single hit does not", asyn
     await mock.close();
   }
 });
+
+// Security review R-H1 (Dec 2026): evasions both engines used to miss.
+test("blocks the evasions found in the December review", () => {
+  const attacks = [
+    "/item?id=1 OR true", "/item?id=1'||'1", "/item?n=x'||chr(65)||'",
+    "/s?q=java%09script:alert(1)", "/s?u=jav%0Aascript:alert(1)", "/s?q=%26%23106%3Bavascript%3Aalert(1)",
+    "/ping?h=1%0aid", "/f?p=%c0%ae%c0%ae/etc", "/f/..;/admin",
+    "/f?p=%EF%BC%8E%EF%BC%8E%EF%BC%8F%EF%BC%8E%EF%BC%8E%EF%BC%8Fetc%EF%BC%8Fpasswd",
+    "/fetch?url=http://2852039166/", "/fetch?url=http://0xa9fea9fe/", "/fetch?url=http://0177.0.0.1/",
+    "/fetch?url=http://[::ffff:a9fe:a9fe]/",
+  ];
+  for (const path of attacks) {
+    assert.equal(inspect({ method: "GET", path, headers: {} }, { mode: "block" }).matched, true, path);
+  }
+});
+
+test("the new rules leave ordinary requests alone", () => {
+  const benign = [
+    "/search?q=O'Brien's shop", "/blog/true-or-false", "/api?flag=true", "/a?name=Tom || Jerry",
+    "/a?q=java script lessons", "/a?note=hello%0aworld", "/a?note=my%0acat", "/a?msg=line1%0Aid%20card",
+    "/a?url=https://example.com/x", "/a?phone=0123456789", "/a?zip=01234", "/a?u=http://example.com:8080/",
+    "/shop?q=%EF%BD%93%EF%BD%88%EF%BD%8F%EF%BD%85%EF%BD%93", "/a?t=10 or 20 minutes", "/a?q=1 and true story",
+  ];
+  for (const path of benign) {
+    assert.equal(inspect({ method: "GET", path, headers: {} }, { mode: "block" }).matched, false, path);
+  }
+});

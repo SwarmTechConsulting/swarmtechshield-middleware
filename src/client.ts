@@ -204,6 +204,8 @@ interface SyncResponse {
   blocklist?: BlockEntry[];
   /** Under-attack mode switched on from the console. */
   under_attack?: boolean;
+  /** Request inspection mode chosen in the console (or "block" while inspection blocking is switched on there). */
+  inspection_mode?: string;
   /** Virtual patches; the client keeps those that affect its installed dependencies. */
   virtual_patches?: VirtualPatch[];
   /** Service identities (token hashes only) for this app. */
@@ -266,6 +268,10 @@ export class ShieldClient {
 
   /** Resolved inspection config, or null when inspection is off. */
   readonly inspectionConfig: InspectionConfig | null;
+  /** True when the app passed `inspection` itself; the console's setting then only upgrades observe to block. */
+  private readonly inspectionFromCode: boolean;
+  /** The console's inspection mode from the last sync, if it set one. */
+  private consoleInspectionMode: "block" | "observe" | "off" | null = null;
   private decoys: Decoys | null;
   private outcomes: OutcomeTracker | null;
   private patches = new VirtualPatches();
@@ -339,6 +345,7 @@ export class ShieldClient {
       onError: options.onError,
     };
     this.inspectionConfig = resolveInspection(options.inspection);
+    this.inspectionFromCode = options.inspection !== undefined;
     this.decoys = options.decoys === false ? null : new Decoys(options.connectionKey, options.decoys === true ? {} : options.decoys || {});
     this.outcomes = options.outcomes === false ? null : new OutcomeTracker(options.outcomes === true ? undefined : options.outcomes, () => this.clock());
     this.patches.setDependencies(options.dependencies);
@@ -355,6 +362,22 @@ export class ShieldClient {
       this.startTimers();
       this.resilience?.startMonitor();
     }
+  }
+
+  /**
+   * The inspection config in force. Without an `inspection` option the console's setting
+   * decides (observe until someone chooses otherwise); with one, the code's choice stands
+   * and the console can only switch observe to block.
+   */
+  private effectiveInspection(): InspectionConfig | null {
+    const mode = this.consoleInspectionMode;
+    if (!this.inspectionFromCode) {
+      if (mode === "off") return null;
+      if (mode === "block" || mode === "observe") return { ...(this.inspectionConfig || { autoBlockScore: 10 }), mode };
+      return this.inspectionConfig;
+    }
+    if (mode === "block" && this.inspectionConfig?.mode === "observe") return { ...this.inspectionConfig, mode: "block" };
+    return this.inspectionConfig;
   }
 
   /* ---------------- public API ---------------- */
@@ -376,7 +399,7 @@ export class ShieldClient {
 
       // A valid service-identity token: "service" skips screening, "synthetic" is screened
       // but never counted, blocked by IP or raised as an incident.
-      const identity = this.disabled ? null : await this.services.identify(headerOf(info.headers, SERVICE_HEADER));
+      const identity = this.disabled ? null : await this.services.identify(headerOf(info.headers, SERVICE_HEADER), ip, now);
       const synthetic = identity?.kind === "synthetic";
 
       let result: Omit<CheckResult, "durationMs" | "background">;
@@ -425,10 +448,11 @@ export class ShieldClient {
         }
 
         // Under attack, inspection blocks instead of only observing.
+        const base = this.effectiveInspection();
         const inspectionConfig =
-          this.inspectionConfig && underAttack && this.resilience!.enforceInspection && this.inspectionConfig.mode === "observe"
-            ? { ...this.inspectionConfig, mode: "block" as const }
-            : this.inspectionConfig;
+          base && underAttack && this.resilience!.enforceInspection && base.mode === "observe"
+            ? { ...base, mode: "block" as const }
+            : base;
         let inspection = null;
         if (inspectionConfig) {
           const r = inspect(
@@ -540,7 +564,7 @@ export class ShieldClient {
       if (this.probes && result.source !== "disabled") {
         const probe = await this.probes.verify(headerOf(info.headers, PROBE_HEADER), method, path);
         if (probe) {
-          const inspectionMode = this.inspectionConfig?.mode ?? "off";
+          const inspectionMode = this.effectiveInspection()?.mode ?? "off";
           verification = {
             ...probe,
             headers: { "x-shield-status": `active; sdk=${SDK_VERSION}; rules=${this.version ?? "none"}; inspection=${inspectionMode}; source=${result.source}` },
@@ -774,7 +798,7 @@ export class ShieldClient {
       failClosedPaths: this.failClosedPaths,
       queuedLogs: this.queuedCount(),
       droppedLogs: this.droppedLogs,
-      inspection: this.inspectionConfig?.mode ?? "off",
+      inspection: this.effectiveInspection()?.mode ?? "off",
       decoys: !!this.decoys,
       virtualPatches: this.patches.active(),
       resilience: this.resilience?.state() ?? null,
@@ -845,6 +869,8 @@ export class ShieldClient {
       else if (body.fail_mode === "fail_open") this.serverFailMode = "open";
       if (Array.isArray(body.fail_closed_paths)) this.failClosedPaths = normaliseFailClosedPaths(body.fail_closed_paths);
       if (typeof body.under_attack === "boolean") this.resilience?.setConsoleFlag(body.under_attack);
+      this.consoleInspectionMode = body.inspection_mode === "block" || body.inspection_mode === "observe" || body.inspection_mode === "off"
+        ? body.inspection_mode : null;
       if (!body.up_to_date) {
         if (!Array.isArray(body.rules) || !Array.isArray(body.blocklist)) throw new Error("Sync response missing rules or blocklist");
         this.rules = body.rules;

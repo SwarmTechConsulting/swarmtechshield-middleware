@@ -14,6 +14,7 @@
 
 import { collectParts, variants, type InspectionInput, type Location } from "./inspect.ts";
 import { compileLinear, LinearRegexError, type LinearRegex } from "./linearRegex.ts";
+import { ipMatches, isValidIpSpec } from "./engine.ts";
 
 /* ------------------------------------------------------------------ */
 /* Hashing helpers                                                     */
@@ -103,6 +104,10 @@ export interface ServiceIdentity {
   kind: "service" | "synthetic";
   /** "sha256:<hex>" of the token. */
   token_hash: string;
+  /** ISO time after which the token stops working; empty means no expiry. */
+  expires_at?: string;
+  /** IPs or CIDR ranges the token is accepted from; empty means any source. */
+  allowed_ips?: string[];
 }
 
 export class ServiceIdentities {
@@ -115,7 +120,13 @@ export class ServiceIdentities {
     for (const s of (list || []).slice(0, 500)) {
       if (!s || typeof s.token_hash !== "string" || !s.token_hash.startsWith("sha256:")) continue;
       if (s.kind !== "service" && s.kind !== "synthetic") continue;
-      this.byHash.set(s.token_hash, { id: String(s.id), name: String(s.name || "service"), kind: s.kind, token_hash: s.token_hash });
+      const allowed = Array.isArray(s.allowed_ips) ? s.allowed_ips.map(String).filter((x) => x && isValidIpSpec(x)).slice(0, 50) : [];
+      // A list that was set but holds nothing valid must not turn into "any source".
+      if (Array.isArray(s.allowed_ips) && s.allowed_ips.length && !allowed.length) continue;
+      this.byHash.set(s.token_hash, {
+        id: String(s.id), name: String(s.name || "service"), kind: s.kind, token_hash: s.token_hash,
+        expires_at: typeof s.expires_at === "string" ? s.expires_at : "", allowed_ips: allowed,
+      });
     }
   }
 
@@ -123,14 +134,30 @@ export class ServiceIdentities {
     return this.byHash.size;
   }
 
-  /** The identity a token belongs to, or null. */
-  async identify(token: string | undefined): Promise<ServiceIdentity | null> {
+  /**
+   * The identity a token belongs to, or null. An expired token, or one sent from an
+   * address outside the identity's allowed IPs, is ignored: the request is screened as usual.
+   * Checked on every call, so a snapshot kept while SwarmTech Shield is unreachable can't
+   * keep an expired token working.
+   */
+  async identify(token: string | undefined, ip = "", nowMs = Date.now()): Promise<ServiceIdentity | null> {
     if (!token || !this.byHash.size || token.length > 200) return null;
-    if (this.memo.has(token)) return this.memo.get(token)!;
-    const hex = await sha256Hex(token);
-    const found = hex ? this.byHash.get(`sha256:${hex}`) ?? null : null;
-    if (this.memo.size >= 1000) this.memo.clear();
-    this.memo.set(token, found);
+    let found: ServiceIdentity | null;
+    if (this.memo.has(token)) found = this.memo.get(token)!;
+    else {
+      const hex = await sha256Hex(token);
+      found = hex ? this.byHash.get(`sha256:${hex}`) ?? null : null;
+      if (this.memo.size >= 1000) this.memo.clear();
+      this.memo.set(token, found);
+    }
+    if (!found) return null;
+    if (found.expires_at) {
+      const until = Date.parse(found.expires_at);
+      if (!Number.isFinite(until) || until <= nowMs) return null;
+    }
+    if (found.allowed_ips && found.allowed_ips.length) {
+      if (!ip || !found.allowed_ips.some((spec) => ipMatches(ip, spec))) return null;
+    }
     return found;
   }
 }

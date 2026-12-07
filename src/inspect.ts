@@ -120,6 +120,14 @@ const SAMPLE_LEN = 80;
 const URL_LOCS: Location[] = ["path", "query"];
 const NOT_PATH: Location[] = ["query", "header", "cookie", "body"];
 
+// Browsers drop tabs and line breaks inside a URL scheme, so "java\tscript:" still runs.
+const splitWord = (w: string) => w.split("").join("[\\t\\r\\n]{0,4}");
+const JS_SCHEME = `(?:${splitWord("java")}|${splitWord("vb")}|${splitWord("live")})[\\t\\r\\n]{0,4}${splitWord("script")}`;
+// Overlong UTF-8 dots and slashes, and Tomcat's "..;/" path parameter, checked on the raw URL.
+const OVERLONG_TRAVERSAL = /%c0%ae|%c0%af|%c1%9c|%c1%1c|%e0%80%ae|%f0%80%80%ae|(?:^|[\/\\])\.\.;[\/\\]/i;
+// Commands that make sense with no arguments, for "<value><newline><command>" at the end of a value.
+const BARE_CMDS = "id|whoami|uname|pwd|ls|env|printenv|ifconfig|hostname";
+
 const SHELL_CMDS =
   "cat|ls|id|whoami|uname|pwd|wget|curl|nc|ncat|netcat|bash|sh|zsh|dash|python[23]?|perl|php|ruby|powershell|pwsh|cmd(?:\\.exe)?|ping|nslookup|dig|rm|chmod|chown|env|printenv|sleep|telnet|tftp|base64";
 
@@ -154,7 +162,16 @@ export const INSPECTION_RULES: InspectionRule[] = [
     paranoia: 1,
     score: CRITICAL,
     sql: true,
-    pattern: /(?:^|[\s(])\d{1,10}\s{0,10}\)?\s{1,10}(?:or|and)\s{1,10}\(?\s{0,10}(\d{1,10})\s{0,10}=\s{0,10}\1\b/i,
+    pattern: /(?:^|[\s(])\d{1,10}\s{0,10}\)?\s{1,10}(?:or|and)\s{1,10}\(?\s{0,10}(?:(\d{1,10})\s{0,10}=\s{0,10}\1\b|(?:true|not\s+false)\s{0,10}(?:$|--|#|\/\*|;|\)))/i,
+  },
+  {
+    id: "sqli-concat",
+    category: "sqli",
+    description: "SQL injection: quote broken out with || concatenation",
+    paranoia: 1,
+    score: CRITICAL,
+    locations: NOT_PATH,
+    pattern: /^[\w.@-]{0,40}['"`]\s{0,10}\|\|\s{0,10}(?:['"`(]|\w{1,30}\s{0,5}\()/,
   },
   {
     id: "sqli-comment",
@@ -224,7 +241,7 @@ export const INSPECTION_RULES: InspectionRule[] = [
     description: "Cross-site scripting: javascript: URL",
     paranoia: 1,
     score: CRITICAL,
-    pattern: /(?:^|[\s"'`=(<,\[])(?:java|vb|live)script\s{0,10}:\s{0,3}(?:alert|prompt|confirm|eval|fetch|import|document|window|location|this|top|self|parent|void|\(|\[|'|"|`|%|&#|\\|\/)/i,
+    pattern: new RegExp(`(?:^|[\\s"'\`=(<,\\[])${JS_SCHEME}\\s{0,10}:\\s{0,3}(?:alert|prompt|confirm|eval|fetch|import|document|window|location|this|top|self|parent|void|\\(|\\[|'|"|\`|%|&#|\\\\|\\/)`, "i"),
   },
   {
     id: "xss-data-html",
@@ -259,6 +276,15 @@ export const INSPECTION_RULES: InspectionRule[] = [
     paranoia: 1,
     score: CRITICAL,
     pattern: /(?:\.\.[\/\\]){2,}/,
+  },
+  {
+    id: "lfi-overlong",
+    category: "lfi",
+    description: "Path traversal: overlong UTF-8 or ..;/ path parameter",
+    paranoia: 1,
+    score: CRITICAL,
+    locations: ["path"],
+    test: (_v, _p, input) => OVERLONG_TRAVERSAL.test(String(input.path || "").slice(0, MAX_TOTAL_CHARS)),
   },
   {
     id: "lfi-sensitive-file",
@@ -337,6 +363,15 @@ export const INSPECTION_RULES: InspectionRule[] = [
     pattern: new RegExp(`\`\\s{0,10}(?:${SHELL_CMDS})\\b[^\`]{0,200}\``, "i"),
   },
   {
+    id: "rce-newline-cmd-url",
+    category: "rce",
+    description: "Command injection: command after a line break in the URL",
+    paranoia: 1,
+    score: CRITICAL,
+    locations: ["query", "cookie"],
+    pattern: new RegExp(`[\\r\\n]\\s{0,10}(?:(?:${SHELL_CMDS})\\s+[-\\/$]|(?:${SHELL_CMDS})\\s*[;&|\`]|(?:${BARE_CMDS})\\s*$)`, "i"),
+  },
+  {
     id: "rce-newline-cmd",
     category: "rce",
     description: "Command injection: command after a line break",
@@ -362,6 +397,15 @@ export const INSPECTION_RULES: InspectionRule[] = [
     score: CRITICAL,
     locations: NOT_PATH,
     pattern: /^\s*(?:gopher|dict|ldap|ldaps|tftp|jar|netdoc|sftp):\/\//i,
+  },
+  {
+    id: "ssrf-obfuscated-ip",
+    category: "ssrf",
+    description: "SSRF: URL with a disguised IP address (decimal, hex, octal or IPv4-mapped)",
+    paranoia: 1,
+    score: CRITICAL,
+    locations: NOT_PATH,
+    pattern: /^\s*https?:\/\/(?:[^\/@\s]{0,100}@)?(?:\d{8,10}|0x[0-9a-f]{1,8}|0[0-7]{1,4}(?:\.[0-7x\d]{1,4}){0,3}|\[(?:0{0,4}:){0,5}:?ffff:[0-9a-f.:]{1,40}\])(?:[:\/?#]|$)/i,
   },
   {
     id: "ssrf-internal",
@@ -537,6 +581,12 @@ export function variants(value: string): string[] {
   for (const v of [...out]) {
     const e = decodeEscapes(decodeEntities(v));
     if (e !== v) out.add(e);
+  }
+  // Full-width and other compatibility forms ("．．／" is "../" to many back ends).
+  for (const v of [...out]) {
+    if (!/[^\x00-\x7f]/.test(v)) continue;
+    const n = v.normalize("NFKC");
+    if (n !== v) out.add(n);
   }
   return [...out];
 }

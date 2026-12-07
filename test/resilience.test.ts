@@ -175,3 +175,42 @@ test("a blocked IP is rejected before the body is read", async (t) => {
   assert.equal((await SwarmTechShield.base44(clean, opts)).verdict, "allowed");
   assert.equal(cleanRead, true, "a normal request's body is read for inspection");
 });
+
+// Security review R-M6 (Dec 2026): the console can switch request inspection to blocking.
+async function clientWithConsoleInspection(t: any, mode: string, inspection?: any) {
+  const mock = await startMock();
+  t.after(() => mock.close());
+  mock.state.key = `sts_conn_inspection_${mode}_${inspection === undefined ? "default" : "code"}`;
+  const realFetch = globalThis.fetch;
+  return createClient({
+    connectionKey: mock.state.key,
+    syncUrl: mock.syncUrl,
+    ...(inspection === undefined ? {} : { inspection }),
+    fetch: async (url, init) => {
+      const res = await realFetch(url, init);
+      if (!String(url).includes("syncRuleCache")) return res;
+      const data = await res.json();
+      return new Response(JSON.stringify({ ...data, inspection_mode: mode }), { status: res.status, headers: { "content-type": "application/json" } });
+    },
+  });
+}
+
+test("without an inspection option, the console's inspection mode applies", async (t) => {
+  const client = await clientWithConsoleInspection(t, "block");
+  const r = await client.check({ ip: "198.51.100.2", path: "/item?id=1%20AND%20SLEEP(5)" });
+  assert.equal(r.verdict, "blocked");
+  assert.equal(client.status().inspection, "block");
+});
+
+test("the console can't weaken inspection the app's code turned on", async (t) => {
+  const client = await clientWithConsoleInspection(t, "off", true);
+  const r = await client.check({ ip: "198.51.100.3", path: "/item?id=1%20AND%20SLEEP(5)" });
+  assert.equal(r.verdict, "blocked");
+  assert.equal(client.status().inspection, "block");
+});
+
+test("the console's observe leaves the default observe mode in place", async (t) => {
+  const client = await clientWithConsoleInspection(t, "observe");
+  await client.check({ ip: "198.51.100.4", path: "/" });
+  assert.equal(client.status().inspection, "observe");
+});
