@@ -34,6 +34,7 @@ import {
   type ServiceIdentity,
   type StuffingStats,
   type VirtualPatch,
+  isCrossSiteRequest,
 } from "./defence.ts";
 import { Resilience, type ResilienceOptions, type ResilienceState } from "./resilience.ts";
 import type { IpSource } from "./ip.ts";
@@ -491,7 +492,10 @@ export class ShieldClient {
             inspection,
           },
         );
-        if (decision.autoBlock && ip && !synthetic) {
+        // A request another site made the visitor's browser send is blocked, but never turns
+        // into an IP block: otherwise any web page could get its visitors locked out.
+        const crossSite = isCrossSiteRequest(info.headers);
+        if (decision.autoBlock && ip && !synthetic && !crossSite) {
           this.localBlocks.set(ip, { until: now + this.opts.localBlockSeconds * 1000, reason: decision.autoBlock.reason });
         }
         result = {
@@ -516,7 +520,7 @@ export class ShieldClient {
           if (decoy && decoy.kind === "trap") {
             result = this.override(decision, "blocked", decoy.reason, { id: "decoy", name: `Decoy: ${decoy.kind}`, type: "pattern", action: "block" }, "Decoy");
             if (decoy.response) result.decoy = decoy.response;
-            if (ip && !synthetic && this.decoys.opts.blockIp) this.localBlocks.set(ip, { until: now + this.opts.localBlockSeconds * 1000, reason: decoy.reason });
+            if (ip && !synthetic && !crossSite && this.decoys.opts.blockIp) this.localBlocks.set(ip, { until: now + this.opts.localBlockSeconds * 1000, reason: decoy.reason });
           }
         }
         if (decision.verdict === "allowed" && !allowRuleWon) {
@@ -524,7 +528,7 @@ export class ShieldClient {
           const patch = decoy ? null : this.patches.match(input);
           const outcome = decoy || patch ? null : this.outcomes?.check(path, ip, info.user) ?? null;
           if (decoy) {
-            if (ip && !synthetic && this.decoys!.opts.blockIp && decoy.kind !== "form_field") {
+            if (ip && !synthetic && !crossSite && this.decoys!.opts.blockIp && decoy.kind !== "form_field") {
               this.localBlocks.set(ip, { until: now + this.opts.localBlockSeconds * 1000, reason: decoy.reason });
             }
             result = this.override(decision, "blocked", decoy.reason, { id: "decoy", name: `Decoy: ${decoy.kind}`, type: "pattern", action: "block" }, "Decoy");

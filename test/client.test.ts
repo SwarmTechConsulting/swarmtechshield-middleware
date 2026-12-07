@@ -333,3 +333,17 @@ test("Retry-After is read as seconds or a date and kept within 5 s to 5 min", ()
   assert.equal(retryAfterMs(null, 30_000), 30_000);
   assert.equal(retryAfterMs("Fri, 23 Oct 2026 10:01:00 GMT", 1000, Date.parse("2026-10-23T10:00:00Z")), 60_000);
 });
+
+// Security review R-M1 (Dec 2026): block-by-proxy.
+test("a cross-site request is blocked but never turns into an IP block", async (t) => {
+  const mock = await startMock();
+  t.after(() => mock.close());
+  mock.state.key = "sts_conn_cross_site";
+  const client = createClient({ connectionKey: mock.state.key, syncUrl: mock.syncUrl });
+  const proxied = await client.check({ ip: "198.51.100.20", path: "/wp-admin/", headers: { "sec-fetch-site": "cross-site", "sec-fetch-mode": "no-cors" } });
+  assert.equal(proxied.verdict, "blocked");
+  assert.equal((await client.check({ ip: "198.51.100.20", path: "/" })).verdict, "allowed");
+  const direct = await client.check({ ip: "198.51.100.21", path: "/wp-admin/" });
+  assert.equal(direct.verdict, "blocked");
+  assert.equal((await client.check({ ip: "198.51.100.21", path: "/" })).verdict, "blocked");
+});

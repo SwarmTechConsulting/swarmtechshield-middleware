@@ -98,6 +98,22 @@ export async function signBatch(connectionKey: string, body: string, nowMs = Dat
  */
 export const SERVICE_HEADER = "x-shield-service-token";
 
+/**
+ * True when another website made the visitor's browser send this request
+ * (Sec-Fetch-Site: cross-site): an <img>, form, fetch() or link on that site.
+ * Such a request is still screened and blocked, but never turned into an IP block,
+ * or any page could get its visitors (or an office behind one NAT) locked out.
+ */
+export function isCrossSiteRequest(headers: Record<string, string | string[] | undefined> | undefined): boolean {
+  if (!headers) return false;
+  for (const [k, v] of Object.entries(headers)) {
+    if (k.toLowerCase() !== "sec-fetch-site") continue;
+    const value = Array.isArray(v) ? v[0] : v;
+    return String(value ?? "").trim().toLowerCase() === "cross-site";
+  }
+  return false;
+}
+
 export interface ServiceIdentity {
   id: string;
   name: string;
