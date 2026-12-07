@@ -3,6 +3,7 @@ import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import {
   evaluate,
+  detectSignatureMatch,
   ipMatches,
   isValidIpSpec,
   normalizePath,
@@ -131,4 +132,10 @@ test("explanations cover reputation rules and route exemptions", () => {
 test("exclusions ignore empty and non-string entries", () => {
   const rule = { type: "pattern", action: "block", criteria: { path: "^/a", exclude_paths: ["", 5, null] } } as never;
   assert.ok(matchRule(rule, { source_ip: "1.2.3.4", path: "/a" }));
+});
+
+test("R-L3: wildcards in paths are not SQL injection; comment hits block the request but not the IP", () => {
+  for (const p of ["/files/*/list", "/api/v1/*", "/docs/**/x", "/notes/well-- done"]) assert.equal(detectSignatureMatch(p), null, p);
+  assert.equal(detectSignatureMatch("/a?q=1'--%20")?.name, "SQL comment");
+  assert.equal(detectSignatureMatch("/a?id=1 UNION/**/SELECT 1")?.lowConfidence, false);
 });

@@ -8,6 +8,7 @@ Security review fixes (December 2026).
 - **Service identities honour their limits:** a token past its `expires_at`, or sent from outside its `allowed_ips`, is ignored and the request is screened as usual. This holds even when the middleware is running on a cached rule snapshot.
 - **The console can choose the inspection mode** (`inspection_mode` on sync). Without an `inspection` option the console's choice applies (observe until someone changes it); with one, your code's choice stands and the console can only switch observe to block.
 - **No automatic IP blocks from cross-site requests:** a request whose `Sec-Fetch-Site` is `cross-site` (an image or form on another site, sent by an innocent visitor's browser) is still blocked on its own, but no longer blocks the visitor's IP. Stops attackers getting real visitors blocked by embedding attack URLs on their own pages.
+- **Fewer false positives on `/*`:** a bare `/*` or `*/` in a path (`/files/*/list`) is no longer treated as SQL injection. Comment markers count only next to a quote or an SQL keyword, and such a hit blocks the request without blocking the IP.
 
 ## 0.13.0 (2026-11-15)
 
