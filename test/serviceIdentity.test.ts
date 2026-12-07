@@ -91,3 +91,25 @@ test("revoking an identity on the server takes effect at the next full sync", as
   await (await client.check({ ip: "198.51.100.1" })).background;
   assert.equal((await client.check({ ip: "203.0.113.7", headers: h })).verdict, "blocked");
 });
+
+// Security review R-M2 (Dec 2026): the limits the console sets are enforced here too.
+test("an identity's allowed IPs and expiry are enforced", async () => {
+  const { ServiceIdentities } = await import("../src/defence.ts");
+  const { createHash } = await import("node:crypto");
+  const hash = (t: string) => "sha256:" + createHash("sha256").update(t).digest("hex");
+  const now = Date.parse("2026-12-07T10:00:00Z");
+  const ids = new ServiceIdentities();
+  ids.load([
+    { id: "a", name: "backend", kind: "service", token_hash: hash("tok-a"), allowed_ips: ["203.0.113.0/24"], expires_at: "2027-01-01T00:00:00Z" },
+    { id: "b", name: "old job", kind: "service", token_hash: hash("tok-b"), expires_at: "2026-12-01T00:00:00Z" },
+    { id: "c", name: "monitor", kind: "synthetic", token_hash: hash("tok-c") },
+    { id: "d", name: "bad list", kind: "service", token_hash: hash("tok-d"), allowed_ips: ["not-an-ip"] },
+  ] as any);
+  assert.equal((await ids.identify("tok-a", "203.0.113.7", now))?.id, "a");
+  assert.equal(await ids.identify("tok-a", "198.51.100.7", now), null);
+  assert.equal(await ids.identify("tok-a", "", now), null);
+  assert.equal(await ids.identify("tok-a", "203.0.113.7", Date.parse("2027-01-02T00:00:00Z")), null);
+  assert.equal(await ids.identify("tok-b", "203.0.113.7", now), null);
+  assert.equal((await ids.identify("tok-c", "198.51.100.7", now))?.id, "c");
+  assert.equal(await ids.identify("tok-d", "203.0.113.7", now), null);
+});

@@ -2,6 +2,13 @@
 
 ## Unreleased
 
+Security review fixes (December 2026).
+
+- **Request inspection catches more evasions:** `OR true` and `'||'` SQL concatenation, `java<tab>script:` and line-break-split script URLs, a shell command after an encoded line break in the query (`1%0aid`), overlong UTF-8 dots (`%c0%ae`), Tomcat's `..;/`, full-width characters (normalised with NFKC before matching), and SSRF URLs with disguised IPs (decimal, hex, octal, IPv4-mapped IPv6). All paranoia 1; ordinary values such as `true`, `Tom || Jerry` and a note ending in `cat` stay clean.
+- **Service identities honour their limits:** a token past its `expires_at`, or sent from outside its `allowed_ips`, is ignored and the request is screened as usual. This holds even when the middleware is running on a cached rule snapshot.
+- **The console can choose the inspection mode** (`inspection_mode` on sync). Without an `inspection` option the console's choice applies (observe until someone changes it); with one, your code's choice stands and the console can only switch observe to block.
+- **No automatic IP blocks from cross-site requests:** a request whose `Sec-Fetch-Site` is `cross-site` (an image or form on another site, sent by an innocent visitor's browser) is still blocked on its own, but no longer blocks the visitor's IP. Stops attackers getting real visitors blocked by embedding attack URLs on their own pages.
+
 ## 0.13.0 (2026-11-15)
 
 Edge gateway.
