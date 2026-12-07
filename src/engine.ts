@@ -296,24 +296,38 @@ export function normalizePath(path: string): string {
   return s.replace(/\\/g, "/").replace(/\/{2,}/g, "/").toLowerCase();
 }
 
-export const BAD_SIGNATURES: { name: string; pattern: RegExp }[] = [
-  { name: "SQL injection", pattern: /(\bunion\b\s+(all\s+)?\bselect\b|\bor\b\s+1\s*=\s*1|'\s*or\s*'|--\s|\/\*|\*\/|;\s*drop\b)/i },
+export const BAD_SIGNATURES: { name: string; pattern: RegExp; lowConfidence?: boolean }[] = [
+  { name: "SQL injection", pattern: /(\bunion\b\s+(all\s+)?\bselect\b|\bunion\b\s*\/\*|\bor\b\s+1\s*=\s*1|'\s*or\s*'|;\s*drop\b)/i },
+  // R-L3: a bare "/*" or "*/" is common in real paths (/files/*/list), so comment
+  // markers only count next to a quote or an SQL keyword. Even then a single hit
+  // blocks the request but not the IP: it is low confidence on its own.
+  {
+    name: "SQL comment",
+    lowConfidence: true,
+    pattern: /(['")]\s*(--(\s|$)|\/\*)|\/\*!?\d*\s*(select|union|and|or|from|where|insert|update|delete|drop|sleep|benchmark)\b|\b(select|union|and|or|from|where)\s*\/\*|\*\/\s*(select|union|and|or|from|where)\b)/i,
+  },
   { name: "XSS probe", pattern: /(<script|javascript:|onerror\s*=|onload\s*=|<img[^>]+src\s*=)/i },
-  { name: "Path traversal", pattern: /(\.\.\/|\.\.\\|%2e%2e|\/etc\/passwd|\/etc\/shadow)/i },
+  // Command injection is checked before traversal: ";cat /etc/passwd" is a shell command first.
   { name: "Command injection", pattern: /(\|\s*\w+\s|;\s*(cat|ls|wget|curl|rm|bash|sh)\b|`|\$\()/i },
+  { name: "Path traversal", pattern: /(\.\.\/|\.\.\\|%2e%2e|\/etc\/passwd|\/etc\/shadow)/i },
   { name: "Shellshock", pattern: /\(\)\s*\{\s*:;?\s*\}\s*;/i },
   { name: "Common exploit path", pattern: /(\/wp-admin|\/wp-login|\/\.env|\/\.git\/|phpmyadmin|\/vendor\/phpunit)/i },
 ];
 
-/** Returns the first malicious signature found in the text (checked raw and normalised), else null. */
-export function detectSignature(text: string): string | null {
+/** The first malicious signature found in the text (checked raw and normalised), with its confidence, else null. */
+export function detectSignatureMatch(text: string): { name: string; lowConfidence: boolean } | null {
   if (!text) return null;
   const raw = String(text).slice(0, MAX_MATCH_LENGTH);
   const norm = normalizePath(raw);
   for (const sig of BAD_SIGNATURES) {
-    if (sig.pattern.test(raw) || sig.pattern.test(norm)) return sig.name;
+    if (sig.pattern.test(raw) || sig.pattern.test(norm)) return { name: sig.name, lowConfidence: !!sig.lowConfidence };
   }
   return null;
+}
+
+/** Returns the first malicious signature found in the text (checked raw and normalised), else null. */
+export function detectSignature(text: string): string | null {
+  return detectSignatureMatch(text)?.name ?? null;
 }
 
 /** Dedicated attack tools only. General HTTP clients (curl, python-requests) are NOT auto-blocked. */
@@ -677,13 +691,17 @@ export function evaluate(ctx: RequestContext, data: EvaluateData = {}): Decision
   // enabling inspection never silently reduces protection. The scanner-UA check always runs.
   const inspectionEnforcing = !!insp && insp.mode === "block";
   if (data.autoDetection !== false && !inspectionEnforcing) {
-    const sig = detectSignature(ctx.path || "") || detectSignature(ctx.user_agent || "");
-    if (sig) {
+    const match = detectSignatureMatch(ctx.path || "") || detectSignatureMatch(ctx.user_agent || "");
+    if (match) {
+      const sig = match.name;
       const reason = `Automatic block: malicious signature (${sig})`;
-      trace.push({ check: "Auto-detection: signature", matched: true, reason: `Found a known attack pattern: ${sig}.`, action: "blocked" });
+      trace.push({
+        check: "Auto-detection: signature", matched: true, action: "blocked",
+        reason: `Found a known attack pattern: ${sig}.${match.lowConfidence ? " Low confidence on its own, so the request is blocked but the IP is not." : ""}`,
+      });
       return done("blocked", reason, {
         triggered: { id: "auto", name: `Auto: ${sig}`, type: "pattern", action: "block" },
-        autoBlock: { type: "signature", reason },
+        autoBlock: match.lowConfidence ? null : { type: "signature", reason },
       });
     }
     trace.push({ check: "Auto-detection: signature", matched: false, reason: "No known attack patterns in the path or user agent." });
