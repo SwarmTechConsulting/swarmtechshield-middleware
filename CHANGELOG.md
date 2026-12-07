@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+Signed gateway requests.
+
+- **`createGatewayClient()`** calls SwarmTech Shield's `screenRequest` endpoint (gateway mode) with a 1 s deadline by default, and applies `failMode` and `failClosedPaths` on a timeout, network error, 5xx or refused call. Never throws; problems go to `onError`.
+- **Ed25519 request signing.** With `signingKey` (the `sts_sign_…` key from Protected apps → Caller security), every call carries `x-shield-signature: t=<unix>,kid=<key id>,ed25519=<signature>` over `"<t>.<body>"`, so a leaked screening key alone can't screen traffic. The key id is derived from the key. `signScreeningRequest()` and `loadSigningKey()` are exported for other callers. Signatures match SwarmTech Shield's own byte for byte (tested).
+
 ## 0.13.0 (2026-11-15)
 
 Edge gateway.

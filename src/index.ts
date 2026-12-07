@@ -9,6 +9,7 @@ import { base44, cloudflare, nextjs, screenRequest } from "./adapters/fetch.ts";
 import { decorate, toResponse } from "./adapters/shared.ts";
 import { edgeGateway } from "./adapters/edge.ts";
 import { createClient, getClient } from "./client.ts";
+import { createGatewayClient } from "./gateway.ts";
 import * as engine from "./engine.ts";
 import type { ShieldOptions } from "./client.ts";
 import type { OutcomeReport } from "./defence.ts";
@@ -34,12 +35,15 @@ export const SwarmTechShield = {
   reportOutcome,
   createClient,
   getClient,
+  createGatewayClient,
   engine,
 };
 
 export default SwarmTechShield;
 
-export { express, nextjs, cloudflare, base44, screenRequest, edgeGateway, toResponse, decorate, reportOutcome, createClient, getClient, engine };
+export { express, nextjs, cloudflare, base44, screenRequest, edgeGateway, toResponse, decorate, reportOutcome, createClient, getClient, createGatewayClient, engine };
+export { signScreeningRequest, loadSigningKey, SCREENING_SIGNATURE_HEADER } from "./gateway.ts";
+export type { GatewayOptions, GatewayRequest, GatewayResult, SigningKey } from "./gateway.ts";
 export { ShieldClient, SDK_VERSION } from "./client.ts";
 export type { ShieldOptions, RequestInfo, CheckResult, CheckSource, FailMode } from "./client.ts";
 export type { ExpressOptions } from "./adapters/express.ts";

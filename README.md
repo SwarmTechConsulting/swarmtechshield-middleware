@@ -389,6 +389,28 @@ if (!result.allowed) return reject(result);
 ```
 
 
+### Gateway mode with signed requests
+
+If you do call the `screenRequest` endpoint directly, use `createGatewayClient`. It always has a deadline (1 s by default) and applies your fail mode when SwarmTech Shield is slow, down or refuses the call, so your app never waits on it for long.
+
+When the app requires signed requests (console → Protected apps → Caller security), pass the private signing key the console showed you. Each call is then signed with Ed25519 over the exact body, so a screening key copied from a log is no longer enough to screen traffic, or to get your users blocked. The private key never leaves your server, and the key id is worked out from it.
+
+```ts
+import { createGatewayClient } from "@swarmtechshield/middleware";
+
+const gateway = createGatewayClient({
+  screeningKey: process.env.SHIELD_SCREENING_KEY!,
+  signingKey: process.env.SHIELD_SIGNING_KEY,          // sts_sign_…, optional
+  url: "https://swarmtechshield.com/functions/screenRequest",
+  failClosedPaths: ["/login", "/checkout"],
+  onError: (e) => console.warn("shield:", e.message),
+});
+const result = await gateway.screen({ ip, method, path, userAgent });
+if (!result.allowed) return reject(result);
+```
+
+`result.source` is `gateway` when Shield answered, or `fail-open` / `fail-closed` when the fail mode decided; a refused call also carries `result.error` (`signature_required`, `signature_invalid`, `signature_expired`, `caller_not_allowed`, `invalid_key`). Signatures are valid for 5 minutes either side, so keep the server's clock in sync. To sign from other code, `signScreeningRequest(signingKey, body)` returns the `x-shield-signature` header value. Ed25519 needs Node 18.4 or later, Deno, Bun or Cloudflare Workers.
+
 | Situation | What happens |
 |---|---|
 | Cold start, SwarmTech Shield down | The first request waits up to 1.5 s for rules; after that no request waits. `failMode` applies and a retry runs every 5 s in the background. |
