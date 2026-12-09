@@ -28,6 +28,7 @@
 
 import { cloudflare, type FetchAdapterOptions, type WaitUntilContext } from "./fetch.ts";
 import { decorate, toResponse } from "./shared.ts";
+import { STATIC_ASSETS } from "../responses.ts";
 
 export const EDGE_HEADER = "x-shield-edge";
 
@@ -42,6 +43,14 @@ export interface EdgeOptions extends FetchAdapterOptions {
   preserveHost?: boolean;
   /** Give up on the origin after this long and answer 504. Default 30 s. */
   originTimeoutMs?: number;
+  /**
+   * Cache static files (images, fonts, scripts, styles) at the edge with Cloudflare's cache, so
+   * repeat requests don't reach the origin. Off by default. Only GET requests without cookies or
+   * an Authorization header, whose origin response is 200 and doesn't say private/no-store, are
+   * cached. Every request is still screened first. For full CDN features, put Cloudflare's own
+   * proxy (orange cloud) in front instead; this is for setups that only run the gateway.
+   */
+  cacheStatic?: boolean | { maxAgeSeconds?: number; paths?: string };
 }
 
 export type EdgeConfig<Env> = EdgeOptions | ((env: Env) => EdgeOptions);
@@ -98,6 +107,35 @@ function plain(status: number, text: string): Response {
 
 let reportedConfig = "";
 
+/** The edge cache (Cloudflare's caches.default), or null where there is none. */
+function edgeCache(): Cache | null {
+  const c = (globalThis as { caches?: { default?: Cache } }).caches;
+  return c && c.default ? c.default : null;
+}
+
+/** Can this request be answered from, and stored in, the edge cache? */
+export function cacheableRequest(request: Request, opts: EdgeOptions): boolean {
+  if (!opts.cacheStatic) return false;
+  if (request.method.toUpperCase() !== "GET") return false;
+  if (request.headers.has("authorization") || request.headers.has("cookie")) return false;
+  const pattern = typeof opts.cacheStatic === "object" && opts.cacheStatic.paths ? opts.cacheStatic.paths : STATIC_ASSETS;
+  let re: RegExp;
+  try {
+    re = new RegExp(pattern, "i");
+  } catch {
+    return false;
+  }
+  return re.test(new URL(request.url).pathname);
+}
+
+/** Can this origin response be stored? */
+export function cacheableResponse(response: Response): boolean {
+  if (response.status !== 200) return false;
+  if (response.headers.has("set-cookie")) return false;
+  const cc = (response.headers.get("cache-control") || "").toLowerCase();
+  return !/(private|no-store|no-cache)/.test(cc);
+}
+
 /**
  * A Cloudflare Workers handler (`export default edgeGateway(...)`). The config can
  * be a function of the Worker's env, where secrets live.
@@ -139,6 +177,18 @@ export function edgeGateway<Env = Record<string, string>>(config: EdgeConfig<Env
       if (refusal) return refusal;
 
       const method = screened.method.toUpperCase();
+      const cache = cacheableRequest(screened, opts) ? edgeCache() : null;
+      if (cache) {
+        try {
+          const hit = await cache.match(screened.url);
+          if (hit) {
+            result.reportResponse?.(hit.status);
+            return result.verification ? decorate(hit, result) : hit;
+          }
+        } catch {
+          /* cache unavailable: go to the origin */
+        }
+      }
       const controller = new AbortController();
       const timer = setTimeout(() => controller.abort(), opts.originTimeoutMs ?? 30_000);
       let upstream: Response;
@@ -160,6 +210,16 @@ export function edgeGateway<Env = Record<string, string>>(config: EdgeConfig<Env
         clearTimeout(timer);
       }
       result.reportResponse?.(upstream.status);
+      if (cache && cacheableResponse(upstream)) {
+        const maxAge = typeof opts.cacheStatic === "object" && opts.cacheStatic.maxAgeSeconds ? Math.max(60, Math.floor(opts.cacheStatic.maxAgeSeconds)) : 86_400;
+        const headers = new Headers(upstream.headers);
+        if (!headers.has("cache-control")) headers.set("cache-control", `public, max-age=${maxAge}`);
+        const stored = new Response(upstream.body, { status: upstream.status, statusText: upstream.statusText, headers });
+        const copy = stored.clone();
+        const put = cache.put(screened.url, copy).catch(() => {});
+        if (ctx?.waitUntil) ctx.waitUntil(put);
+        return result.verification ? decorate(stored, result) : stored;
+      }
       // WebSocket upgrades and other special responses pass through untouched.
       if (upstream.status === 101 || !result.verification) return upstream;
       return decorate(upstream, result);

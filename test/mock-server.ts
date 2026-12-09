@@ -13,7 +13,9 @@ export interface MockState {
   rules: unknown[];
   blocklist: unknown[];
   down: boolean;
-  syncCalls: { client_version: unknown; ip_source?: unknown; threat_list_versions?: Record<string, string> }[];
+  syncCalls: { client_version: unknown; ip_source?: unknown; threat_list_versions?: Record<string, string>; screened?: unknown; challenge_ready?: unknown }[];
+  /** Allowed-request log sample rate the mock sends (plan-based on the real server). */
+  logAllowedRate?: number;
   logBatches: unknown[][];
   logStatus: number | null;
   /** Force syncRuleCache to answer with this status (and Retry-After, if set). */
@@ -75,14 +77,14 @@ export async function startMock(init: Partial<MockState> = {}): Promise<Mock> {
       const authorised = body.connection_key === state.key && state.appStatus === "active";
 
       if (req.url === "/functions/syncRuleCache") {
-        state.syncCalls.push({ client_version: body.client_version, ip_source: body.ip_source, threat_list_versions: body.threat_list_versions });
+        state.syncCalls.push({ client_version: body.client_version, ip_source: body.ip_source, threat_list_versions: body.threat_list_versions, screened: body.screened, challenge_ready: body.challenge_ready });
         if (state.syncStatus) {
           return send(state.syncStatus, { error: "forced" }, state.syncRetryAfter ? { "retry-after": state.syncRetryAfter } : {});
         }
         if (!body.connection_key) return send(401, { error: "Missing connection_key" });
         if (!authorised) return send(401, { error: "Invalid or inactive connection key" });
         if (body.client_version != null && body.client_version === state.version) {
-          return send(200, { up_to_date: true, version: state.version, fail_mode: state.failMode });
+          return send(200, { up_to_date: true, version: state.version, fail_mode: state.failMode, ...(state.logAllowedRate !== undefined ? { log_allowed_rate: state.logAllowedRate } : {}) });
         }
         return send(200, {
           up_to_date: false,
@@ -93,6 +95,7 @@ export async function startMock(init: Partial<MockState> = {}): Promise<Mock> {
           blocklist: state.blocklist,
           service_identities: state.serviceIdentities,
           ...(state.failClosedPaths ? { fail_closed_paths: state.failClosedPaths } : {}),
+          ...(state.logAllowedRate !== undefined ? { log_allowed_rate: state.logAllowedRate } : {}),
           ...(state.threatLists
             ? { threat_lists: Object.fromEntries(Object.entries(state.threatLists).filter(([k, v]) => body.threat_list_versions?.[k] !== v.version)) }
             : {}),

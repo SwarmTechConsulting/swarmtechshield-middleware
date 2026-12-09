@@ -41,6 +41,7 @@ import type { IpSource } from "./ip.ts";
 import { normaliseFailClosedPaths, pathFailsClosed } from "./failMode.ts";
 import { ThreatLists, type ThreatListPayload } from "./threatLists.ts";
 import { ResponseSignals, type ResponseSignalOptions, type ResponseSignal } from "./responses.ts";
+import { Challenge, CHALLENGE_PATH, wantsHtml, type ChallengeOptions, type ChallengeResponse } from "./challenge.ts";
 
 export const SDK_VERSION = "0.13.0";
 
@@ -106,6 +107,9 @@ export interface ShieldOptions {
   /** Act on what the app answered: 404 floods (block), 401/403 floods (throttle), 5xx spikes (log).
    *  Default on; Express reports statuses itself, elsewhere call result.reportResponse(status). false disables. */
   responseSignals?: ResponseSignalOptions | false;
+  /** Turnstile keys for rules with action "challenge" (see challenge.ts). Without them, a challenge rule lets the
+   *  request through with result.challenge set, so your code can decide. */
+  challenge?: ChallengeOptions | false;
   /** Run background timers for sync and log flushing (long-running servers only). Default false. */
   timers?: boolean;
   /** Called on sync/log failures and configuration problems. Never throws into your app. */
@@ -162,6 +166,9 @@ export interface CheckResult {
    * response "challenge"): the request is allowed, but ask for a CAPTCHA or a second factor.
    */
   challenge?: { reason: string };
+  /** Set when the middleware must answer itself for a challenge rule: the challenge page, a 403 for
+   *  non-page requests, or the redirect (with the pass cookie) after a passed challenge. */
+  challengeResponse?: ChallengeResponse;
   /** Set on the one request that reported the start of a credential-stuffing episode. */
   stuffingEpisode?: StuffingStats;
   /** Set when the request was shed because the server is overloaded (send a 503). */
@@ -215,6 +222,8 @@ interface SyncResponse {
   fail_closed_paths?: string[];
   /** Threat lists for reputation rules, sent only when this client's version is out of date. */
   threat_lists?: Record<string, ThreatListPayload>;
+  /** Sample rate (0–1) for logging allowed requests, set by the workspace's plan. Blocked and throttled are always logged. */
+  log_allowed_rate?: number;
   error?: string;
 }
 
@@ -264,7 +273,7 @@ function resolveInspection(opt: boolean | InspectionConfig | undefined): Inspect
 
 export class ShieldClient {
   readonly opts: Required<
-    Omit<ShieldOptions, "logUrl" | "onError" | "fetch" | "now" | "burst" | "inspection" | "decoys" | "outcomes" | "dependencies" | "reportDependencies" | "verification" | "resilience" | "failClosedPaths" | "responseSignals">
+    Omit<ShieldOptions, "logUrl" | "onError" | "fetch" | "now" | "burst" | "inspection" | "decoys" | "outcomes" | "dependencies" | "reportDependencies" | "verification" | "resilience" | "failClosedPaths" | "responseSignals" | "challenge">
   > & Pick<ShieldOptions, "logUrl" | "onError" | "burst">;
 
   /** Resolved inspection config, or null when inspection is off. */
@@ -283,6 +292,12 @@ export class ShieldClient {
   private reportDeps: boolean;
   private resilience: Resilience | null;
   private shedLog = { count: 0, at: 0 };
+  private challenge: Challenge | null;
+  private warnedChallenge = false;
+  /** Requests screened since the last successful sync (reported for plan usage, so sampled logs still count). */
+  private screenedSinceSync = 0;
+  /** Allowed-request log sample rate from the server (plan-based), or null when it hasn't set one. */
+  private serverLogRate: number | null = null;
 
   private fetchImpl: typeof fetch;
   private clock: () => number;
@@ -358,6 +373,7 @@ export class ShieldClient {
     if (!f) throw new Error("SwarmTech Shield: no fetch implementation available; pass options.fetch");
     this.fetchImpl = f.bind(globalThis) as typeof fetch;
     this.clock = options.now ?? (() => Date.now());
+    this.challenge = Challenge.usable(options.challenge) ? new Challenge(options.connectionKey, options.challenge, this.fetchImpl, () => this.clock()) : null;
     this.lastFlush = this.clock();
     if (this.opts.timers) {
       this.startTimers();
@@ -402,6 +418,27 @@ export class ShieldClient {
       // but never counted, blocked by IP or raised as an incident.
       const identity = this.disabled ? null : await this.services.identify(headerOf(info.headers, SERVICE_HEADER), ip, now);
       const synthetic = identity?.kind === "synthetic";
+
+      // The token coming back from the challenge page: verify it, set the pass, redirect.
+      if (this.challenge && !this.disabled && (method === "GET" || method === "HEAD") && path.split("?")[0] === CHALLENGE_PATH) {
+        const query = new URLSearchParams(path.includes("?") ? path.slice(path.indexOf("?") + 1) : "");
+        const done = await this.challenge.complete(query, ip, info.userAgent || "");
+        const r = done.passed
+          ? this.simple("allowed", "Challenge passed", "rules")
+          : this.simple("challenged", `Challenge failed: ${done.error || "invalid token"}`, "rules");
+        const durationMs = Math.round((nowPerf() - t0) * 100) / 100;
+        this.screenedSinceSync++;
+        this.enqueue({ ...info, path: CHALLENGE_PATH }, r, durationMs, now, { challenge: done.passed ? "passed" : "failed" });
+        const flush = this.maybeFlush();
+        if (flush) background.push(flush);
+        return {
+          ...r,
+          allowed: false,
+          challengeResponse: done.response,
+          durationMs,
+          background: background.length ? Promise.all(background).then(() => undefined) : undefined,
+        };
+      }
 
       let result: Omit<CheckResult, "durationMs" | "background">;
       if (this.disabled) {
@@ -470,6 +507,9 @@ export class ShieldClient {
             findings: r.findings.map((f: Finding) => ({ rule: f.rule, category: f.category, description: f.description, score: f.score, location: f.location, name: f.name })),
           };
         }
+        // A visitor holding a valid challenge pass skips challenge rules (blocks still apply).
+        const passed = !!this.challenge && this.rules.some((r) => r.action === "challenge")
+          && await this.challenge.hasPass(headerOf(info.headers, "cookie"), ip, info.userAgent || "");
         const decision = evaluate(
           {
             source_ip: ip,
@@ -483,7 +523,7 @@ export class ShieldClient {
             threat_lists: this.threatLists.listsFor(ip),
           },
           {
-            rules: this.rules,
+            rules: passed ? this.rules.filter((r) => r.action !== "challenge") : this.rules,
             blocklist,
             now,
             rateCount: ip ? (win, scope) => this.countHits(ip, win, scope, now) : undefined,
@@ -507,6 +547,20 @@ export class ShieldClient {
           source: "rules",
           decision,
         };
+        if (decision.verdict === "challenged") {
+          if (this.challenge) {
+            result.challengeResponse = wantsHtml(method, headerOf(info.headers, "accept"))
+              ? this.challenge.page(path)
+              : this.challenge.refusal();
+          } else {
+            // No Turnstile keys: let it through and leave the decision to the app.
+            if (!this.warnedChallenge) {
+              this.warnedChallenge = true;
+              this.report(new Error("A challenge rule matched, but no challenge keys are configured (options.challenge). Requests are allowed with result.challenge set."), "config");
+            }
+            result = { ...result, verdict: "allowed", allowed: true, reason: `${decision.reason} (no challenge configured: allowed)`, challenge: { reason: decision.reason } };
+          }
+        }
 
         // Active defences. An allow rule still wins; a request already blocked stays blocked.
         const allowRuleWon = decision.verdict === "allowed" && decision.triggered?.action === "allow";
@@ -582,6 +636,7 @@ export class ShieldClient {
       }
 
       if (identity) result.identity = { id: identity.id, name: identity.name, kind: identity.kind };
+      if (result.source !== "disabled" && !identity) this.screenedSinceSync++;
       const durationMs = Math.round((nowPerf() - t0) * 100) / 100;
       if (result.source !== "disabled") this.enqueue(info, result, durationMs, now);
       const flush = this.maybeFlush();
@@ -810,6 +865,9 @@ export class ShieldClient {
       loginDefence: this.outcomes?.defenceState() ?? null,
       threatLists: this.threatLists.status(),
       responseSignals: this.responses ? { ...this.responses.state(), throttledIps: this.localThrottles.size } : null,
+      challenge: this.challenge ? { configured: true, passSeconds: this.challenge.opts.passSeconds } : { configured: false },
+      allowedLogRate: this.allowedLogRate(),
+      screenedSinceSync: this.screenedSinceSync,
     };
   }
 
@@ -844,7 +902,11 @@ export class ShieldClient {
     const full = force || !this.lastSyncOk || now - this.lastFullSync >= this.opts.fullSyncEveryMs;
     try {
       const deps = this.patches.dependencies();
+      const screened = this.screenedSinceSync;
       const res = await this.post(this.opts.syncUrl, {
+        // Requests screened since the last good sync, for the plan's monthly usage.
+        screened,
+        ...(full ? { challenge_ready: !!this.challenge } : {}),
         connection_key: this.opts.connectionKey,
         client_version: full ? null : this.version,
         sdk_version: SDK_VERSION,
@@ -869,6 +931,9 @@ export class ShieldClient {
       if (!res.ok) throw new Error(`Sync failed with HTTP ${res.status}`);
       const body = (await res.json()) as SyncResponse;
       this.disabled = false;
+      this.screenedSinceSync = Math.max(0, this.screenedSinceSync - screened);
+      const rate = Number(body.log_allowed_rate);
+      this.serverLogRate = body.log_allowed_rate !== undefined && body.log_allowed_rate !== null && Number.isFinite(rate) ? Math.min(1, Math.max(0, rate)) : null;
       if (body.fail_mode === "fail_closed") this.serverFailMode = "closed";
       else if (body.fail_mode === "fail_open") this.serverFailMode = "open";
       if (Array.isArray(body.fail_closed_paths)) this.failClosedPaths = normaliseFailClosedPaths(body.fail_closed_paths);
@@ -960,13 +1025,20 @@ export class ShieldClient {
 
   /* ---------------- logging ---------------- */
 
-  private enqueue(info: RequestInfo, result: Omit<CheckResult, "durationMs" | "background">, durationMs: number, now: number) {
+  /** The allowed-request sample rate in force: the lower of this app's option and the plan's rate from the server. */
+  allowedLogRate(): number {
+    const la = this.opts.logAllowed;
+    const local = la === false ? 0 : la === true ? 1 : Math.min(1, Math.max(0, Number(la) || 0));
+    return this.serverLogRate === null ? local : Math.min(local, this.serverLogRate);
+  }
+
+  private enqueue(info: RequestInfo, result: Omit<CheckResult, "durationMs" | "background">, durationMs: number, now: number, extra: Record<string, unknown> = {}) {
     if (!this.opts.logUrl) return;
     // The start of a credential-stuffing episode is always reported, even when allowed traffic isn't logged.
-    if (result.verdict === "allowed" && !result.stuffingEpisode) {
-      const la = this.opts.logAllowed;
-      if (la === false) return;
-      if (typeof la === "number" && Math.random() >= la) return;
+    if (result.verdict === "allowed" && !result.stuffingEpisode && !extra.challenge) {
+      const rate = this.allowedLogRate();
+      if (rate <= 0) return;
+      if (rate < 1 && Math.random() >= rate) return;
     }
     const d = result.decision;
     const rawPath = info.path || "/";
@@ -1007,6 +1079,7 @@ export class ShieldClient {
         // Counts only: usernames never leave the app.
         ...(result.stuffingEpisode ? { stuffing_episode: result.stuffingEpisode } : {}),
         ...(result.challenge ? { login_challenge: true } : {}),
+        ...extra,
         auto_block_type: d?.autoBlock?.type ?? null,
         observe_matches: d?.observed.map((o) => o.name) ?? [],
         inspection: d?.inspectionFindings?.length

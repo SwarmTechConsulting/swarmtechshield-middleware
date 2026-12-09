@@ -21,7 +21,7 @@ import { cachedLinear } from "./linearRegex.ts";
 /* Types                                                               */
 /* ------------------------------------------------------------------ */
 
-export type Verdict = "allowed" | "blocked" | "throttled";
+export type Verdict = "allowed" | "blocked" | "throttled" | "challenged";
 export type DeploymentState = "enforced" | "observe_only" | "staged" | "rolled_back";
 
 export interface RuleCriteria {
@@ -47,7 +47,7 @@ export interface Rule {
   name?: string;
   type: string;
   criteria?: RuleCriteria;
-  action?: "block" | "allow" | "throttle" | string;
+  action?: "block" | "allow" | "throttle" | "challenge" | string;
   priority?: number;
   active?: boolean;
   deployment_state?: DeploymentState | string;
@@ -480,7 +480,7 @@ const LIST_NAMES: Record<string, string> = { spamhaus_drop: "Spamhaus DROP", tor
 
 export function explainRule(rule: Rule): string {
   const c: RuleCriteria = rule.criteria || {};
-  const verb = rule.action === "allow" ? "Allows" : rule.action === "throttle" ? "Throttles" : "Blocks";
+  const verb = rule.action === "allow" ? "Allows" : rule.action === "throttle" ? "Throttles" : rule.action === "challenge" ? "Challenges" : "Blocks";
   const parts: string[] = [];
   switch (rule.type) {
     case "reputation": {
@@ -645,14 +645,17 @@ export function evaluate(ctx: RequestContext, data: EvaluateData = {}): Decision
       });
       continue;
     }
-    const verdict: Verdict = rule.action === "throttle" ? "throttled" : "blocked";
+    // "challenge": the visitor must pass a challenge (e.g. Turnstile) first; the client
+    // decides what that means where it runs (see client.ts).
+    const verdict: Verdict = rule.action === "throttle" ? "throttled" : rule.action === "challenge" ? "challenged" : "blocked";
     trace.push({
       check: `Rule: ${rule.name}${stateLabel(rule)}`,
       matched: true,
       reason: `${explainRule(rule)} Matched; action is ${rule.action || "block"}.`,
       action: verdict,
     });
-    return done(verdict, `${verdict === "throttled" ? "Throttled" : "Blocked"} by rule: ${rule.name}`, {
+    const verb = verdict === "throttled" ? "Throttled" : verdict === "challenged" ? "Challenged" : "Blocked";
+    return done(verdict, `${verb} by rule: ${rule.name}`, {
       triggered: trig(rule),
     });
   }
