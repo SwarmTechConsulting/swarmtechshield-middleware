@@ -43,7 +43,7 @@ import { ThreatLists, type ThreatListPayload } from "./threatLists.ts";
 import { ResponseSignals, type ResponseSignalOptions, type ResponseSignal } from "./responses.ts";
 import { Challenge, CHALLENGE_PATH, wantsHtml, type ChallengeOptions, type ChallengeResponse } from "./challenge.ts";
 
-export const SDK_VERSION = "0.13.0";
+export const SDK_VERSION = "0.14.0";
 
 export type FailMode = "open" | "closed";
 
