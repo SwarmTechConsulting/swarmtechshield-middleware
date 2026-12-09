@@ -120,6 +120,8 @@ export default edgeGateway((env) => ({
 }));
 ```
 
+Set `cacheStatic: true` to keep static files (images, fonts, scripts, styles) in Cloudflare's edge cache after screening, so repeat requests skip the origin. Only cookie-less GETs and cacheable 200 answers are stored. For a full CDN, run Cloudflare's own proxy in front of your site as well; Shield works behind it.
+
 The [`edge-gateway/`](edge-gateway/) folder is a ready-to-deploy Worker (wrangler.toml, secrets, and how to lock the origin so traffic can't go around the gateway). The origin's status codes feed response signals; an unreachable origin answers 502 (504 after `originTimeoutMs`, default 30 s); redirects go back to the visitor; WebSockets pass through.
 
 ### Anything else (Deno.serve, Bun.serve, Hono, custom servers)
@@ -307,6 +309,25 @@ The dependency names and versions go to SwarmTech Shield with each full sync (tu
 
 The SwarmTech Shield checker can prove each route is protected. Its probes are signed with your connection key, valid for 5 minutes and single-use; anything else is ignored. A `test-block` probe gets `403` with `x-shield-test: blocked` and is not logged as an attack. On Cloudflare Workers and Base44 functions, wrap allowed responses with `SwarmTechShield.decorate(response, result)` so status probes see the `x-shield-status` header (Express does this for you).
 
+## Challenge rules (Cloudflare Turnstile)
+
+A rule whose action is **challenge** (set in the console) makes a visitor prove they are a real browser before the request reaches your app. Shield uses [Cloudflare Turnstile](https://developers.cloudflare.com/turnstile/), which is free and usually invisible. Create a Turnstile widget for your domain, then pass its keys:
+
+```js
+app.use(SwarmTechShield.express({
+  connectionKey: process.env.SWARMTECH_SHIELD_KEY,
+  syncUrl: process.env.SWARMTECH_SHIELD_SYNC_URL,
+  logUrl: process.env.SWARMTECH_SHIELD_LOG_URL,
+  challenge: { siteKey: process.env.TURNSTILE_SITE_KEY, secretKey: process.env.TURNSTILE_SECRET_KEY },
+}));
+```
+
+- A browser asking for a page gets a small challenge page (HTTP 403). Other requests (API calls, form posts) get 403 with `{"error":"challenge_required"}`.
+- When the check passes, the page sends the token to `/.well-known/shield-challenge`; the middleware verifies it with Turnstile, sets a signed `__shield_pass` cookie (HttpOnly, 30 minutes, bound to the visitor's IP and user agent) and redirects back. Challenge rules then let that visitor through; block rules still apply.
+- Options: `passSeconds` (default 1800), `secureCookie` (default `true`; set `false` only for local http), `verifyTimeoutMs` (default 3000), `title`.
+- Without keys, a challenge rule lets requests through with `result.challenge` set, so your code can ask for a CAPTCHA or second factor itself. `onError` says so once.
+- The edge gateway, Next.js, Cloudflare and Base44 adapters send the challenge responses through `toResponse(result)`; Express sends them itself.
+
 ## Service identities and synthetic traffic
 
 Your own backend calls, scheduled jobs, webhooks and uptime monitors are not attackers, but they can look like them: a job that walks every record trips rate limits, and a monitor that hits `/health` every few seconds inflates your traffic. Give each one a **service identity** in the SwarmTech Shield console (**Settings → Service identities**) and send its token on every request:
@@ -359,7 +380,8 @@ Set `resilience: false` to turn all of this off.
 | `maxStaleMs` | 900,000 | How long to keep enforcing the last good rules during an outage before applying the fail mode. |
 | `firstSyncTimeoutMs` | 1,500 | Longest a cold start waits for rules. |
 | `requestTimeoutMs` | 3,000 | Timeout for sync and log calls. |
-| `logAllowed` | `true` | Log allowed requests: `true`, `false`, or a sample rate such as `0.1`. Blocked and throttled requests are always logged. |
+| `logAllowed` | `true` | Log allowed requests: `true`, `false`, or a sample rate such as `0.1`. Blocked, throttled and challenged requests are always logged. Your plan may also set a sample rate from the console; the lower of the two applies. Usage still counts every screened request. |
+| `challenge` | none | Turnstile keys for challenge rules: `{ siteKey, secretKey }`. See *Challenge rules*. |
 | `logQueryString` | `false` | Include query strings in logged paths. Off because they often carry tokens. |
 | `logBatchSize` / `logFlushIntervalMs` | 100 / 5,000 | Log batching. |
 | `maxQueue` | 5,000 | Log events kept in memory during an outage; the oldest are dropped first. |

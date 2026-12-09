@@ -138,6 +138,12 @@ export function express(options: ExpressOptions) {
           }
           return proceed();
         }
+        if (result.challengeResponse) {
+          if (res.headersSent) return;
+          for (const [k, v] of Object.entries(result.challengeResponse.headers)) setHeader(res, k, v);
+          res.status(result.challengeResponse.status).send(result.challengeResponse.body);
+          return;
+        }
         if (options.onBlocked && !result.decoy) return options.onBlocked(req, res, next, result);
         if (res.headersSent) return;
         if (result.shed) {

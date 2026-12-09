@@ -50,7 +50,7 @@ export async function hmacSha256Hex(key: string, message: string): Promise<strin
   return toHex(await s.sign("HMAC", k, new TextEncoder().encode(message)));
 }
 
-function timingSafeEqualHex(a: string, b: string): boolean {
+export function timingSafeEqualHex(a: string, b: string): boolean {
   if (a.length !== b.length) return false;
   let diff = 0;
   for (let i = 0; i < a.length; i++) diff |= a.charCodeAt(i) ^ b.charCodeAt(i);

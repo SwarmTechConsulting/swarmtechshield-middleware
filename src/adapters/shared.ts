@@ -38,6 +38,10 @@ export function inspectableContentType(ct: string): boolean {
 export function toResponse(result: CheckResult, opts: ResponseOptions = {}): Response | null {
   if (result.allowed) return null;
   const extra = result.verification?.headers ?? {};
+  if (result.challengeResponse) {
+    const c = result.challengeResponse;
+    return new Response(c.status === 303 ? null : c.body, { status: c.status, headers: { ...c.headers, ...extra } });
+  }
   if (result.shed) {
     return new Response("Service Unavailable", {
       status: 503,

@@ -2,6 +2,13 @@
 
 ## Unreleased
 
+Challenge rules, plan-based log sampling, edge caching (December 2026).
+
+- **Challenge rules.** A rule with `action: "challenge"` makes the visitor pass a Cloudflare Turnstile check before the request goes through. Pass your Turnstile keys as `challenge: { siteKey, secretKey }`. Browsers asking for a page get a small challenge page; other requests get 403 `{"error":"challenge_required"}`. A passed check sets a signed, HttpOnly pass cookie (`__shield_pass`, 30 min, bound to the IP and user agent) and redirects back; a pass never gets past block rules. The token comes back to `/.well-known/shield-challenge` and is verified with Turnstile's siteverify, the only network call on that one request. Without keys, a challenge rule lets the request through with `result.challenge` set and warns once. New verdict: `challenged`.
+- **Usage counts every screened request.** Each sync now reports how many requests were screened since the last one (`screened`), kept across failed syncs, so the plan's monthly count stays right when allowed requests aren't logged.
+- **Plan-based log sampling.** The server can send `log_allowed_rate` with each sync; the lower of it and your `logAllowed` option applies. Blocked, throttled and challenged requests are always logged. `client.allowedLogRate()` and `status().allowedLogRate` show the rate in force.
+- **Edge gateway static caching.** `edgeGateway({ cacheStatic: true })` stores static files (images, fonts, scripts, styles) in Cloudflare's edge cache after screening. Only GET requests without cookies or Authorization, and 200 answers without Set-Cookie, private or no-store, are cached. Off by default.
+
 Security review fixes (December 2026).
 
 - **Request inspection catches more evasions:** `OR true` and `'||'` SQL concatenation, `java<tab>script:` and line-break-split script URLs, a shell command after an encoded line break in the query (`1%0aid`), overlong UTF-8 dots (`%c0%ae`), Tomcat's `..;/`, full-width characters (normalised with NFKC before matching), and SSRF URLs with disguised IPs (decimal, hex, octal, IPv4-mapped IPv6). All paranoia 1; ordinary values such as `true`, `Tom || Jerry` and a note ending in `cat` stay clean.

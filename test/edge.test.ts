@@ -103,3 +103,19 @@ test("redirects from the origin go back to the visitor", async (t) => {
   assert.equal(r.status, 302);
   assert.equal(r.headers.get("location"), "/login");
 });
+
+test("static caching: only plain GETs for static files, and only cacheable answers", async () => {
+  const { cacheableRequest, cacheableResponse } = await import("../src/adapters/edge.ts");
+  const base = { origin: "https://origin.example.com", connectionKey: "k", syncUrl: "https://x/sync" };
+  const on = { ...base, cacheStatic: true };
+  assert.equal(cacheableRequest(new Request("https://site.example/app.js"), on), true);
+  assert.equal(cacheableRequest(new Request("https://site.example/app.js"), base), false, "off by default");
+  assert.equal(cacheableRequest(new Request("https://site.example/account"), on), false, "pages are not cached");
+  assert.equal(cacheableRequest(new Request("https://site.example/app.js", { method: "POST", body: "x" }), on), false);
+  assert.equal(cacheableRequest(new Request("https://site.example/app.js", { headers: { cookie: "s=1" } }), on), false);
+  assert.equal(cacheableRequest(new Request("https://site.example/app.js", { headers: { authorization: "Bearer t" } }), on), false);
+  assert.equal(cacheableResponse(new Response("x", { status: 200 })), true);
+  assert.equal(cacheableResponse(new Response("x", { status: 404 })), false);
+  assert.equal(cacheableResponse(new Response("x", { headers: { "cache-control": "private, max-age=60" } })), false);
+  assert.equal(cacheableResponse(new Response("x", { headers: { "set-cookie": "a=1" } })), false);
+});
