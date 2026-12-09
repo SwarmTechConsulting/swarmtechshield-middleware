@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+## 0.14.0 (2026-12-09)
+
 Challenge rules, plan-based log sampling, edge caching (December 2026).
 
 - **Challenge rules.** A rule with `action: "challenge"` makes the visitor pass a Cloudflare Turnstile check before the request goes through. Pass your Turnstile keys as `challenge: { siteKey, secretKey }`. Browsers asking for a page get a small challenge page; other requests get 403 `{"error":"challenge_required"}`. A passed check sets a signed, HttpOnly pass cookie (`__shield_pass`, 30 min, bound to the IP and user agent) and redirects back; a pass never gets past block rules. The token comes back to `/.well-known/shield-challenge` and is verified with Turnstile's siteverify, the only network call on that one request. Without keys, a challenge rule lets the request through with `result.challenge` set and warns once. New verdict: `challenged`.
