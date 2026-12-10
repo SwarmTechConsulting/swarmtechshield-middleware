@@ -1,0 +1,5 @@
+# Secrets for the SwarmTech Shield edge gateway. The Deploy to Cloudflare button asks for these.
+# The app's connection key, from the SwarmTech Shield console (Shield my site > I'm a developer).
+SHIELD_CONNECTION_KEY=
+# Optional: a long random string. Forwarded requests carry it as x-shield-edge so your origin can refuse anything else.
+SHIELD_ORIGIN_SECRET=

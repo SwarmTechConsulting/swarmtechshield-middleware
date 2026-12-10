@@ -1,7 +1,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { createServer, type IncomingMessage } from "node:http";
-import { edgeGateway, parseOrigin, originUrl, originHeaders, EDGE_HEADER } from "../src/adapters/edge.ts";
+import { edgeGateway, parseOrigin, originUrl, originHeaders, EDGE_HEADER, EDGE_PASSTHROUGH } from "../src/adapters/edge.ts";
 import { startMock } from "./mock-server.ts";
 
 interface Seen { method: string; url: string; headers: IncomingMessage["headers"]; body: string }
@@ -118,4 +118,31 @@ test("static caching: only plain GETs for static files, and only cacheable answe
   assert.equal(cacheableResponse(new Response("x", { status: 404 })), false);
   assert.equal(cacheableResponse(new Response("x", { headers: { "cache-control": "private, max-age=60" } })), false);
   assert.equal(cacheableResponse(new Response("x", { headers: { "set-cookie": "a=1" } })), false);
+});
+
+test("passthrough: allowed requests go to their own URL with the visitor's host; blocked ones don't; a returning request is a loop", async (t) => {
+  const mock = await startMock({ rules: [{ id: "b", name: "Block admin", type: "pattern", action: "block", priority: 1, active: true, deployment_state: "enforced", criteria: { path: "^/admin" } }] });
+  const origin = await startOrigin((s) => ({ status: 200, body: `got ${s.url}` }));
+  t.after(() => Promise.all([mock.close(), origin.close()]));
+  mock.state.key = "sts_conn_edge5";
+  const gw = edgeGateway(() => ({ origin: EDGE_PASSTHROUGH, originSecret: "s3cret", connectionKey: mock.state.key, syncUrl: mock.syncUrl, logAllowed: false }));
+  // In a test the "zone origin" is the local server, so the visitor's URL points at it.
+  const at = (path: string, headers: Record<string, string> = {}) => new Request(`${origin.url}${path}`, { headers: { "cf-connecting-ip": "203.0.113.10", ...headers } });
+
+  const ok = await gw.fetch(at("/shop?x=1"), {});
+  assert.equal(ok.status, 200);
+  assert.equal(await ok.text(), "got /shop?x=1");
+  const seen = origin.seen.at(-1)!;
+  assert.equal(seen.headers.host, new URL(origin.url).host);
+  assert.equal(seen.headers[EDGE_HEADER], "s3cret");
+  assert.equal(seen.headers["x-real-ip"], "203.0.113.10");
+
+  const before = origin.seen.length;
+  assert.equal((await gw.fetch(at("/admin"), {})).status, 403);
+  assert.equal(origin.seen.length, before);
+
+  assert.equal((await gw.fetch(at("/shop", { [EDGE_HEADER]: "s3cret" }), {})).status, 508);
+  assert.equal(origin.seen.length, before);
+  // A forged, wrong value is just stripped and screened as usual.
+  assert.equal((await gw.fetch(at("/shop", { [EDGE_HEADER]: "guess" }), {})).status, 200);
 });

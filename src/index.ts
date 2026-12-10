@@ -75,7 +75,7 @@ export { DEFAULT_PRIORITY_PATHS } from "./resilience.ts";
 export type { ResilienceOptions, ResilienceState } from "./resilience.ts";
 export { ResponseSignals, STATIC_ASSETS } from "./responses.ts";
 export type { ResponseSignalOptions, ResponseSignal, SignalThreshold } from "./responses.ts";
-export { EDGE_HEADER } from "./adapters/edge.ts";
+export { EDGE_HEADER, EDGE_PASSTHROUGH } from "./adapters/edge.ts";
 export { CHALLENGE_PATH, PASS_COOKIE } from "./challenge.ts";
 export type { ChallengeOptions, ChallengeResponse } from "./challenge.ts";
 export type { EdgeOptions, EdgeConfig } from "./adapters/edge.ts";

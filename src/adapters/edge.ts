@@ -31,9 +31,20 @@ import { decorate, toResponse } from "./shared.ts";
 import { STATIC_ASSETS } from "../responses.ts";
 
 export const EDGE_HEADER = "x-shield-edge";
+/**
+ * `origin: "passthrough"`: the Worker runs on a route of the site's own hostname and
+ * forwards allowed requests to that same URL. Cloudflare sends a Worker's request to
+ * its own zone straight to the origin server in DNS (it doesn't run the Worker again),
+ * so no separate origin address is needed. This is what the console's no-code
+ * "Connect Cloudflare" setup deploys.
+ */
+export const EDGE_PASSTHROUGH = "passthrough";
 
 export interface EdgeOptions extends FetchAdapterOptions {
-  /** The origin to forward allowed requests to, e.g. "https://origin.example.com" (a path prefix is kept). */
+  /**
+   * The origin to forward allowed requests to, e.g. "https://origin.example.com" (a path prefix is kept),
+   * or "passthrough" to forward to the request's own URL (the origin in the zone's DNS).
+   */
   origin: string;
   /** Sent to the origin as `x-shield-edge` (or `originHeader`), so it can refuse requests that didn't come through the gateway. */
   originSecret?: string;
@@ -150,8 +161,9 @@ export function edgeGateway<Env = Record<string, string>>(config: EdgeConfig<Env
         console.error(`[swarmtechshield] edge gateway config failed: ${(err as Error).message}`);
         return plain(500, "Gateway misconfigured");
       }
-      const origin = parseOrigin(opts?.origin);
-      if (typeof origin === "string" || new URL(request.url).host === origin.host) {
+      const passthrough = opts?.origin === EDGE_PASSTHROUGH;
+      const origin = passthrough ? new URL(new URL(request.url).origin) : parseOrigin(opts?.origin);
+      if (typeof origin === "string" || (!passthrough && new URL(request.url).host === origin.host)) {
         const why = typeof origin === "string" ? origin : "origin is this gateway's own host, which would loop";
         if (reportedConfig !== why) {
           reportedConfig = why;
@@ -164,6 +176,12 @@ export function edgeGateway<Env = Record<string, string>>(config: EdgeConfig<Env
 
       // Only the gateway may set the origin secret header.
       const secretHeader = (opts.originHeader || EDGE_HEADER).toLowerCase();
+      // Passthrough: a request that already carries our own secret came from this gateway.
+      // Cloudflare doesn't route it back here, but if a setup ever did, stop instead of looping.
+      if (passthrough && opts.originSecret && request.headers.get(secretHeader) === opts.originSecret) {
+        return plain(508, "Loop Detected");
+      }
+      const fwd: EdgeOptions = passthrough ? { ...opts, preserveHost: true } : opts;
       let screened = request;
       if (request.headers.has(secretHeader) || request.headers.has(EDGE_HEADER)) {
         const h = new Headers(request.headers);
@@ -195,7 +213,7 @@ export function edgeGateway<Env = Record<string, string>>(config: EdgeConfig<Env
       try {
         upstream = await fetch(originUrl(origin, screened.url), {
           method,
-          headers: originHeaders(screened, opts, origin),
+          headers: originHeaders(screened, fwd, origin),
           body: method === "GET" || method === "HEAD" ? undefined : screened.body,
           redirect: "manual",
           signal: controller.signal,
