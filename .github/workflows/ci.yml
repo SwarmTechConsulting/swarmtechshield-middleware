@@ -17,3 +17,10 @@ jobs:
       - run: npm run typecheck
       - run: npm test
       - run: npm run build
+      - run: npm run bundle:edge
+  wordpress-plugin:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v5
+      - run: for f in wordpress-plugin/swarmtech-shield/*.php; do php -l "$f"; done
+      - run: php wordpress-plugin/tests/run.php

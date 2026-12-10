@@ -1,10 +1,13 @@
 // SwarmTech Shield edge gateway for Cloudflare Workers.
-// Screens every request at the edge and forwards only allowed ones to ORIGIN_URL.
+// Screens every request at the edge and forwards only allowed ones.
+// With no ORIGIN_URL (or ORIGIN_URL = "passthrough") the Worker runs on a route in front of
+// your site and allowed requests continue to the site as if the Worker weren't there.
+// Set ORIGIN_URL only when your app lives somewhere else (e.g. https://myapp.onrender.com).
 // Configure in wrangler.toml (vars) and with `wrangler secret put` (secrets).
-import { edgeGateway } from "@swarmtechshield/middleware";
+import { edgeGateway, EDGE_PASSTHROUGH } from "@swarmtechshield/middleware";
 
 interface Env {
-  ORIGIN_URL: string;
+  ORIGIN_URL?: string;
   SHIELD_SYNC_URL: string;
   SHIELD_LOG_URL: string;
   SHIELD_CONNECTION_KEY: string;
@@ -12,7 +15,7 @@ interface Env {
 }
 
 export default edgeGateway<Env>((env) => ({
-  origin: env.ORIGIN_URL,
+  origin: env.ORIGIN_URL?.trim() || EDGE_PASSTHROUGH,
   originSecret: env.SHIELD_ORIGIN_SECRET,
   connectionKey: env.SHIELD_CONNECTION_KEY,
   syncUrl: env.SHIELD_SYNC_URL,

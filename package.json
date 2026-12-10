@@ -74,9 +74,11 @@
     "prepublishOnly": "npm run check-publish && npm run typecheck && npm test && npm run build",
     "set-repo": "node scripts/set-repo.mjs",
     "check-publish": "node scripts/check-publish.mjs",
-    "version": "node scripts/sync-version.mjs && git add src/client.ts CHANGELOG.md README.md"
+    "version": "node scripts/sync-version.mjs && git add src/client.ts CHANGELOG.md README.md",
+    "bundle:edge": "node scripts/bundle-edge.mjs"
   },
   "devDependencies": {
+    "esbuild": "^0.25.12",
     "typescript": "^6.0.3"
   },
   "keywords": [

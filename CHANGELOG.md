@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- **Edge gateway passthrough mode.** `edgeGateway({ origin: "passthrough" })` (or `EDGE_PASSTHROUGH`) runs the Worker on a route of the site's own hostname: allowed requests continue to the site's own origin with the Host header kept, so no separate origin URL is needed. If `originSecret` is set and a request arrives already carrying it, the gateway answers 508 instead of looping.
+- **Edge gateway defaults to passthrough** when `ORIGIN_URL` is empty or `"passthrough"`, and the template's `wrangler.toml` now says `passthrough`. `SHIELD_ORIGIN_SECRET` is optional. Added `.dev.vars.example` for the Deploy to Cloudflare button. The template needs 0.15.0 or later.
+- **`npm run bundle:edge`** builds the gateway as one self-contained ES module (`dist/edge-gateway.worker.js` + `.sha256`) for upload through Cloudflare's API, used by the console's "Connect Cloudflare" setup.
+
 ## 0.14.0 (2026-12-09)
 
 Challenge rules, plan-based log sampling, edge caching (December 2026).

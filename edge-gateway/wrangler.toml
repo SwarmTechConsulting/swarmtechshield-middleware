@@ -6,12 +6,14 @@ compatibility_date = "2026-11-01"
 # routes = [{ pattern = "shop.example.com/*", zone_name = "example.com" }]
 
 [vars]
-# Where allowed requests go. Not the public hostname, or requests would loop.
-ORIGIN_URL = "https://origin.example.com"
+# Where allowed requests go. Leave as "passthrough" when the Worker runs on a route in front of
+# your site: allowed requests then continue to the site itself. Set a URL only when your app
+# lives somewhere else (not the public hostname, or requests would loop).
+ORIGIN_URL = "passthrough"
 # From the SwarmTech Shield console: Protect > Protected Apps > your app > Install the middleware.
 SHIELD_SYNC_URL = "https://your-shield-app.base44.app/functions/syncRuleCache"
 SHIELD_LOG_URL = "https://your-shield-app.base44.app/functions/submitTrafficLog"
 
 # Secrets (never in this file):
 #   npx wrangler secret put SHIELD_CONNECTION_KEY
-#   npx wrangler secret put SHIELD_ORIGIN_SECRET     # any long random string; the origin checks it
+#   npx wrangler secret put SHIELD_ORIGIN_SECRET     # optional: any long random string; the origin can check it

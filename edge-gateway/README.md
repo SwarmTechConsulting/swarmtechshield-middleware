@@ -6,17 +6,25 @@ Screening never calls SwarmTech Shield per request: the Worker syncs rules in th
 
 ## Deploy
 
+**No commands:** in the SwarmTech Shield console, open **Shield my site** and choose **Connect Cloudflare**. You paste a Cloudflare API token once and Shield installs this Worker on your site's route for you (the token isn't stored).
+
+**Deploy to Cloudflare button:** [![Deploy to Cloudflare](https://deploy.workers.cloudflare.com/button)](https://deploy.workers.cloudflare.com/?url=https://github.com/SwarmTechConsulting/swarmtechshield-middleware/tree/main/edge-gateway) then add a route for your hostname under the Worker's **Settings > Domains & Routes**.
+
+**With wrangler:**
+
 1. Copy this folder, then run `npm install`.
 2. In `wrangler.toml`:
-   - set `ORIGIN_URL` to where your app really lives (for example `https://origin.example.com`, or the platform URL such as `https://myapp.onrender.com`);
+   - leave `ORIGIN_URL = "passthrough"` when the Worker runs on a route in front of your site (the usual case). Set a URL only when your app lives somewhere else, such as `https://myapp.onrender.com`;
    - set `SHIELD_SYNC_URL` and `SHIELD_LOG_URL` from the console;
    - uncomment `routes` with your hostname.
 3. Add the secrets:
    ```sh
    npx wrangler secret put SHIELD_CONNECTION_KEY    # the app's connection key from the console
-   npx wrangler secret put SHIELD_ORIGIN_SECRET     # e.g. the output of: openssl rand -hex 32
+   npx wrangler secret put SHIELD_ORIGIN_SECRET     # optional: any long random string (the console can make one)
    ```
 4. Deploy with `npm run deploy`.
+
+`npm run bundle:edge` in the package root builds this Worker as one self-contained file, `dist/edge-gateway.worker.js`, for uploading through Cloudflare's API.
 
 ## Lock the origin
 
