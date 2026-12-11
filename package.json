@@ -78,7 +78,7 @@
     "bundle:edge": "node scripts/bundle-edge.mjs"
   },
   "devDependencies": {
-    "esbuild": "^0.25.12",
+    "esbuild": "^0.28.2",
     "typescript": "^6.0.3"
   },
   "keywords": [
