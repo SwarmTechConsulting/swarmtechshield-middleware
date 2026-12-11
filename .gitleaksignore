@@ -1,0 +1,6 @@
+# Known non-secrets that gitleaks flags. One fingerprint per line:
+# <commit>:<file>:<rule>:<line>.
+#
+# Throwaway Ed25519 test key pair in the gateway signing test (branch
+# feat/signed-gateway-requests). Marked TEST ONLY in the file, never used by an app.
+53bd6c161eae4e73bfc620605519fa14479eba86:test/gateway.test.ts:generic-api-key:9
