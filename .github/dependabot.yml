@@ -1,0 +1,27 @@
+# Weekly update pull requests for npm packages and GitHub Actions (security
+# review, 10 Dec 2026). Security fixes arrive as soon as GitHub publishes an
+# advisory, once "Dependabot alerts" and "Dependabot security updates" are on
+# under Settings → Code security.
+version: 2
+updates:
+  - package-ecosystem: npm
+    directory: /
+    schedule:
+      interval: weekly
+      day: monday
+      time: '06:00'
+      timezone: Africa/Johannesburg
+    open-pull-requests-limit: 5
+    groups:
+      minor-and-patch:
+        update-types: [minor, patch]
+    # Major versions are planned upgrades, not weekly bumps. Base44's own
+    # packages are updated by Base44's bot.
+    ignore:
+      - dependency-name: '*'
+        update-types: ['version-update:semver-major']
+      - dependency-name: '@base44/*'
+  - package-ecosystem: github-actions
+    directory: /
+    schedule:
+      interval: monthly

@@ -1,0 +1,124 @@
+# Security scanning (security review, 10 Dec 2026).
+#
+# - Pull requests and pushes: fail on new problems only, so existing findings
+#   never block unrelated work.
+#   * Secrets: gitleaks over the whole history.
+#   * Dependencies: npm audit of runtime packages, high and critical only.
+#   * Code: Semgrep security rules, findings the pull request adds.
+# - Weekly (Mondays 05:00 South Africa time) and on demand: the full picture,
+#   dev tools included. It never fails; read the job summary.
+#
+# Accepted risks: security/audit-exceptions.json (dependencies), .gitleaksignore
+# (secrets), a `nosemgrep: <rule> -- <reason>` comment (code). Each needs a reason.
+name: Security
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+  schedule:
+    - cron: '0 3 * * 1'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: security-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  secrets:
+    name: Secrets (gitleaks)
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Install gitleaks 8.24.3
+        run: |
+          curl -sSL -o gitleaks.tgz https://github.com/gitleaks/gitleaks/releases/download/v8.24.3/gitleaks_8.24.3_linux_x64.tar.gz
+          echo "9991e0b2903da4c8f6122b5c3186448b927a5da4deef1fe45271c3793f4ee29c  gitleaks.tgz" | sha256sum -c -
+          tar xzf gitleaks.tgz gitleaks
+          rm gitleaks.tgz
+      - name: Scan the whole history
+        # Values stay redacted in the log. Known fake values in tests are listed
+        # in .gitleaksignore by fingerprint.
+        run: |
+          config=""
+          [ -f .gitleaks.toml ] && config="--config .gitleaks.toml"
+          ./gitleaks git $config --redact --verbose --no-banner --exit-code 1 .
+
+  dependencies:
+    name: Dependencies (npm audit)
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: 22
+      - name: Runtime packages, high and critical
+        if: github.event_name == 'pull_request' || github.event_name == 'push'
+        run: node scripts/security/audit-deps.mjs lockfile .
+      - name: Full report, dev tools included
+        if: github.event_name == 'schedule' || github.event_name == 'workflow_dispatch'
+        run: |
+          {
+            echo '### Dependency audit (all advisories, dev tools included)'
+            echo '```'
+            node scripts/security/audit-deps.mjs lockfile --all --level low . || true
+            echo '```'
+          } | tee -a "$GITHUB_STEP_SUMMARY"
+
+  code:
+    name: Code (Semgrep)
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    env:
+      RULES: --config p/javascript --config p/typescript --config p/react --config p/xss --config p/jwt --config p/nodejsscan --config p/github-actions --config p/php
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Install Semgrep 1.189.0
+        run: pipx install semgrep==1.189.0
+      - name: New findings in this pull request
+        if: github.event_name == 'pull_request'
+        run: |
+          semgrep scan $RULES --metrics=off --error \
+            --baseline-commit "${{ github.event.pull_request.base.sha }}" \
+            --text --json-output=semgrep.json
+      - name: Full scan
+        if: github.event_name != 'pull_request'
+        run: semgrep scan $RULES --metrics=off --text --json-output=semgrep.json || true
+      - name: Summary
+        if: always()
+        run: |
+          [ -f semgrep.json ] || exit 0
+          python3 - <<'PY' >> "$GITHUB_STEP_SUMMARY"
+          import json, collections
+          r = json.load(open('semgrep.json')).get('results', [])
+          sev = collections.Counter(x['extra'].get('severity', 'INFO') for x in r)
+          print(f"### Semgrep: {len(r)} finding(s)")
+          print(", ".join(f"{k}: {v}" for k, v in sorted(sev.items())) or "none")
+          print()
+          print("| Severity | Rule | File | Line |")
+          print("|---|---|---|---|")
+          for x in sorted(r, key=lambda x: (x['extra'].get('severity', ''), x['path']))[:200]:
+              print(f"| {x['extra'].get('severity','')} | {x['check_id'].split('.')[-1]} | {x['path']} | {x['start']['line']} |")
+          PY
+      - name: Keep the report
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: semgrep-report
+          path: semgrep.json
+          if-no-files-found: ignore
+          retention-days: 30
+
