@@ -476,7 +476,7 @@ export function matchRule(rule: Rule, ctx: RequestContext, rateCount?: RateCount
 /* Explanations                                                        */
 /* ------------------------------------------------------------------ */
 
-const LIST_NAMES: Record<string, string> = { spamhaus_drop: "Spamhaus DROP", tor: "Tor exit relays", datacenter: "cloud and hosting providers" };
+const LIST_NAMES: Record<string, string> = { spamhaus_drop: "Spamhaus DROP", tor: "Tor exit relays", datacenter: "cloud and hosting providers", anyrun: "ANY.RUN malicious IPs" };
 
 export function explainRule(rule: Rule): string {
   const c: RuleCriteria = rule.criteria || {};
