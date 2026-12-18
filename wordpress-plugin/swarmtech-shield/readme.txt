@@ -30,5 +30,8 @@ You can also set the key in wp-config.php: `define('SWARMTECH_SHIELD_SCREENING_K
 
 == Changelog ==
 
+= Unreleased =
+* Forwards a mobile app's X-Shield-Device header so device posture rules apply.
+
 = 1.0.0 =
 * First release.

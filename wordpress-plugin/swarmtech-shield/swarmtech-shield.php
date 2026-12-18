@@ -197,6 +197,10 @@ final class SwarmTech_Shield
                 $out[$name] = substr((string) $_SERVER[$server], 0, 1000);
             }
         }
+        // A mobile app's device report (X-Shield-Device), for device posture rules.
+        if (isset($_SERVER['HTTP_X_SHIELD_DEVICE'])) {
+            $out['x-shield-device'] = substr((string) $_SERVER['HTTP_X_SHIELD_DEVICE'], 0, 16384);
+        }
         return $out;
     }
 

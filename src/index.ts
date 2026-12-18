@@ -79,3 +79,5 @@ export { EDGE_HEADER, EDGE_PASSTHROUGH } from "./adapters/edge.ts";
 export { CHALLENGE_PATH, PASS_COOKIE } from "./challenge.ts";
 export type { ChallengeOptions, ChallengeResponse } from "./challenge.ts";
 export type { EdgeOptions, EdgeConfig } from "./adapters/edge.ts";
+export { DEVICE_HEADER, DEVICE_SIGNALS, normalizeDeviceReport, deviceFromHeader } from "./device.ts";
+export type { DeviceReport, DevicePosture, AttestationClaim, AttestationState } from "./device.ts";

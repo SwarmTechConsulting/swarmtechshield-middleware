@@ -277,6 +277,20 @@ SwarmTech Shield keeps platform threat lists, refreshed every 6 hours: **Spamhau
 
 The middleware receives only the lists your rules use, with the rule sync, and only when its copy is out of date; it checks each request in memory. `client.status().threatLists` shows what it holds. Rules of this type need 0.10.0 or later; older versions ignore them (an unknown rule type matches nothing).
 
+### Mobile apps: device posture and attestation
+
+A phone app can add an `X-Shield-Device` header to the calls it makes to your API: what it reads about its own runtime, and optionally proof from the platform.
+
+```
+X-Shield-Device: {"posture":"rooted","signals":["root"]}
+X-Shield-Device: {"posture":"clean","attestation":{"provider":"play_integrity","token":"..."}}
+X-Shield-Device: {"attestation":{"provider":"app_attest","key_id":"...","assertion":"...","client_data":"{\"t\":1734500000000,\"m\":\"POST\",\"p\":\"/checkout\"}"}}
+```
+
+The middleware reads it from the request headers (or from `device` on `RequestInfo`) and matches *Device posture* rules from the console. Posture is `clean`, `rooted`, `emulator`, `tampered` or `unknown` (nothing sent); signals are `root`, `jailbreak`, `emulator`, `debugger`, `hook`, `mock_location` and `tampered`, and a stronger signal wins over a weaker label.
+
+Self-reported posture is easy to fake. For anything that matters, set up attestation for the app in the console (Apps → Mobile attestation) and write rules on `unattested`: the middleware sends the token to SwarmTech Shield's `attestDevice` function, which checks it with Google or Apple, and caches Play Integrity answers for up to 5 minutes. A check that fails or times out counts as unattested. Phone-side code for Kotlin, Swift and Expo is in the console's Integration guide under *Mobile apps*. Device rules need 0.16.0 or later; older versions ignore them.
+
 ### Response signals (on by default)
 
 What your app answered says things the request alone can't. The middleware counts, per server:
@@ -380,6 +394,7 @@ Set `resilience: false` to turn all of this off.
 | `maxStaleMs` | 900,000 | How long to keep enforcing the last good rules during an outage before applying the fail mode. |
 | `firstSyncTimeoutMs` | 1,500 | Longest a cold start waits for rules. |
 | `requestTimeoutMs` | 3,000 | Timeout for sync and log calls. |
+| `attestUrl` / `attestTimeoutMs` | from `syncUrl` / 1,500 | Where device attestations are verified, and how long to wait. See *Mobile apps*. |
 | `logAllowed` | `true` | Log allowed requests: `true`, `false`, or a sample rate such as `0.1`. Blocked, throttled and challenged requests are always logged. Your plan may also set a sample rate from the console; the lower of the two applies. Usage still counts every screened request. |
 | `challenge` | none | Turnstile keys for challenge rules: `{ siteKey, secretKey }`. See *Challenge rules*. |
 | `logQueryString` | `false` | Include query strings in logged paths. Off because they often carry tokens. |

@@ -2,6 +2,13 @@
 
 ## Unreleased
 
+Mobile device posture and attestation (December 2026). Publish as 0.16.0: the console applies device rules only to apps on 0.16.0 or later.
+
+- **Device rules.** A phone app adds an `X-Shield-Device` header to its calls (`{"posture":"rooted","signals":["root"]}`, or a bare posture), and device rules from the console now match on it: rooted, emulator, tampered, clean, unknown. Before this release the middleware ignored device rules, so they never matched. Pass `device` on `RequestInfo` to supply the report yourself. Reports are bounded and closed-set; a stronger signal wins over a weaker label; no header counts as unknown.
+- **Attestation.** The header can carry a Google Play Integrity token or an Apple App Attest assertion. When a device rule lists `attested` or `unattested`, the middleware asks SwarmTech Shield's `attestDevice` function to verify it (the Google and Apple checks need keys only Shield holds). Play Integrity answers are cached for up to 5 minutes per token, method and path; App Attest assertions are single-use and never cached. A verification that fails or times out (`attestTimeoutMs`, default 1.5 s) counts as unattested, so only rules on unattested requests fail closed. No call is made when no rule needs it. New options `attestUrl` (default: derived from `syncUrl`) and `attestTimeoutMs`.
+- **Logs and results** carry `device_posture`, `device_signals`, `device_attestation` and its reason, and `result.device` shows them to your code. A triggered device rule is reported under its own name and type `device`.
+- **WordPress plugin** forwards the `X-Shield-Device` header to the screening API.
+
 ## 0.15.0 (2026-12-10)
 
 No-code setup support (December 2026).
