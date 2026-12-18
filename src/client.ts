@@ -42,6 +42,10 @@ import { normaliseFailClosedPaths, pathFailsClosed } from "./failMode.ts";
 import { ThreatLists, type ThreatListPayload } from "./threatLists.ts";
 import { ResponseSignals, type ResponseSignalOptions, type ResponseSignal } from "./responses.ts";
 import { Challenge, CHALLENGE_PATH, wantsHtml, type ChallengeOptions, type ChallengeResponse } from "./challenge.ts";
+import {
+  AttestationVerifier, attestUrlFrom, deviceHeaderOf, deviceLists, normalizeDeviceReport, restoreDecision, rulesNeedAttestation,
+  translateRules, type AttestationVerdict, type DeviceReport,
+} from "./device.ts";
 
 export const SDK_VERSION = "0.15.0";
 
@@ -68,6 +72,11 @@ export interface ShieldOptions {
   maxStaleMs?: number;
   /** Timeout for sync and log calls. Default 3 s. */
   requestTimeoutMs?: number;
+  /** Full URL of the attestDevice function, for device rules on attested or unattested requests.
+   *  Default: derived from `syncUrl`. */
+  attestUrl?: string;
+  /** Timeout for verifying one device attestation. Default 1.5 s; on timeout the request counts as unattested. */
+  attestTimeoutMs?: number;
   /** On a cold start, wait at most this long for the first rules before applying the fail mode. Default 1.5 s. */
   firstSyncTimeoutMs?: number;
   /** Send queued logs every this many ms (checked on each request, and by a timer where `timers` is on). Default 5 s. */
@@ -137,6 +146,8 @@ export interface RequestInfo {
   contentType?: string;
   /** The signed-in account (id, username or email), for per-account login and payment limits. */
   user?: string;
+  /** A mobile client's device report. Default: read from the X-Shield-Device request header. */
+  device?: unknown;
 }
 
 export type CheckSource = "rules" | "fail_open" | "fail_closed" | "disabled";
@@ -173,6 +184,8 @@ export interface CheckResult {
   stuffingEpisode?: StuffingStats;
   /** Set when the request was shed because the server is overloaded (send a 503). */
   shed?: boolean;
+  /** The mobile device report (X-Shield-Device), when the app has device rules or the client sent one. */
+  device?: { posture: string; signals: string[]; attestation: "attested" | "unattested" | null; attestationReason: string };
   /** Seconds to put in Retry-After for a shed request. */
   retryAfterSeconds?: number;
   /**
@@ -200,6 +213,10 @@ interface LogEvent {
   is_incident: boolean;
   /** "service" or "synthetic" for requests from a service identity; real traffic leaves it out. */
   traffic_class?: "service" | "synthetic";
+  device_posture?: string;
+  device_signals?: string[];
+  device_attestation?: "attested" | "unattested";
+  device_attestation_reason?: string;
   trace?: string;
   details: Record<string, unknown>;
 }
@@ -273,7 +290,7 @@ function resolveInspection(opt: boolean | InspectionConfig | undefined): Inspect
 
 export class ShieldClient {
   readonly opts: Required<
-    Omit<ShieldOptions, "logUrl" | "onError" | "fetch" | "now" | "burst" | "inspection" | "decoys" | "outcomes" | "dependencies" | "reportDependencies" | "verification" | "resilience" | "failClosedPaths" | "responseSignals" | "challenge">
+    Omit<ShieldOptions, "logUrl" | "onError" | "fetch" | "now" | "burst" | "inspection" | "decoys" | "outcomes" | "dependencies" | "reportDependencies" | "verification" | "resilience" | "failClosedPaths" | "responseSignals" | "attestUrl" | "attestTimeoutMs" | "challenge">
   > & Pick<ShieldOptions, "logUrl" | "onError" | "burst">;
 
   /** Resolved inspection config, or null when inspection is off. */
@@ -293,6 +310,7 @@ export class ShieldClient {
   private resilience: Resilience | null;
   private shedLog = { count: 0, at: 0 };
   private challenge: Challenge | null;
+  private attestation: AttestationVerifier | null;
   private warnedChallenge = false;
   /** Requests screened since the last successful sync (reported for plan usage, so sampled logs still count). */
   private screenedSinceSync = 0;
@@ -374,6 +392,10 @@ export class ShieldClient {
     this.fetchImpl = f.bind(globalThis) as typeof fetch;
     this.clock = options.now ?? (() => Date.now());
     this.challenge = Challenge.usable(options.challenge) ? new Challenge(options.connectionKey, options.challenge, this.fetchImpl, () => this.clock()) : null;
+    const attestUrl = options.attestUrl || attestUrlFrom(options.syncUrl);
+    this.attestation = attestUrl
+      ? new AttestationVerifier(attestUrl, options.connectionKey, this.fetchImpl, () => this.clock(), options.attestTimeoutMs ?? 1_500)
+      : null;
     this.lastFlush = this.clock();
     if (this.opts.timers) {
       this.startTimers();
@@ -441,6 +463,8 @@ export class ShieldClient {
       }
 
       let result: Omit<CheckResult, "durationMs" | "background">;
+      let deviceSeen: DeviceReport | null = null;
+      let attested: AttestationVerdict | null = null;
       if (this.disabled) {
         result = this.simple("allowed", "SwarmTech Shield disabled: connection key rejected or app paused", "disabled");
       } else if (!this.lastSyncOk || now - this.lastSyncOk > this.opts.maxStaleMs) {
@@ -463,12 +487,26 @@ export class ShieldClient {
         if (!synthetic) this.resilience?.record(now);
         const underAttack = this.resilience?.underAttack() ?? false;
 
+        // Device rules: the posture the app reported, and whether Shield verified its attestation.
+        const device = normalizeDeviceReport(info.device ?? deviceHeaderOf(info.headers));
+        const { rules: screenedRules, originals: deviceRules } = translateRules(this.rules);
+        if (deviceRules.size) {
+          attested = rulesNeedAttestation(this.rules) && device.attestation
+            ? await (this.attestation?.verify(device.attestation, method, path)
+              ?? Promise.resolve({ state: "unattested", reason: "attestation URL not configured" } as AttestationVerdict))
+            : { state: "unattested", reason: device.attestation ? "not checked: no rule needs it" : "no attestation sent" };
+        }
+        deviceSeen = device;
+        const lists = deviceRules.size
+          ? [...this.threatLists.listsFor(ip), ...deviceLists(device.posture, attested!.state)]
+          : this.threatLists.listsFor(ip);
+
         // Load shedding: when the server is overloaded, low-priority anonymous requests get a
         // cheap 503 before any inspection work. Allow rules (e.g. your health checks) still pass.
         if (this.resilience?.shouldShed(path, info.user)) {
           const pre = evaluate(
-            { source_ip: ip, method, path, country: info.country || "", user_agent: info.userAgent || "", threat_lists: this.threatLists.listsFor(ip) },
-            { rules: this.rules, blocklist, now, burst: false, autoDetection: false },
+            { source_ip: ip, method, path, country: info.country || "", user_agent: info.userAgent || "", threat_lists: lists },
+            { rules: screenedRules, blocklist, now, burst: false, autoDetection: false },
           );
           if (!(pre.verdict === "allowed" && pre.triggered?.action === "allow")) {
             this.resilience.shedCount++;
@@ -510,7 +548,7 @@ export class ShieldClient {
         // A visitor holding a valid challenge pass skips challenge rules (blocks still apply).
         const passed = !!this.challenge && this.rules.some((r) => r.action === "challenge")
           && await this.challenge.hasPass(headerOf(info.headers, "cookie"), ip, info.userAgent || "");
-        const decision = evaluate(
+        const decision = restoreDecision(evaluate(
           {
             source_ip: ip,
             method,
@@ -519,11 +557,11 @@ export class ShieldClient {
             country: info.country || "",
             user_agent: info.userAgent || "",
             body_size: info.bodySize ?? 0,
-            // Reputation rules: which platform threat lists this IP is on.
-            threat_lists: this.threatLists.listsFor(ip),
+            // Reputation rules: which platform threat lists this IP is on (plus the device's state).
+            threat_lists: lists,
           },
           {
-            rules: passed ? this.rules.filter((r) => r.action !== "challenge") : this.rules,
+            rules: passed ? screenedRules.filter((r) => r.action !== "challenge") : screenedRules,
             blocklist,
             now,
             rateCount: ip ? (win, scope) => this.countHits(ip, win, scope, now) : undefined,
@@ -531,7 +569,7 @@ export class ShieldClient {
             autoDetection: this.opts.autoDetection,
             inspection,
           },
-        );
+        ), deviceRules);
         // A request another site made the visitor's browser send is blocked, but never turns
         // into an IP block: otherwise any web page could get its visitors locked out.
         const crossSite = isCrossSiteRequest(info.headers);
@@ -638,6 +676,14 @@ export class ShieldClient {
       if (identity) result.identity = { id: identity.id, name: identity.name, kind: identity.kind };
       if (result.source !== "disabled" && !identity) this.screenedSinceSync++;
       const durationMs = Math.round((nowPerf() - t0) * 100) / 100;
+      if (deviceSeen && (deviceSeen.reported || attested)) {
+        result.device = {
+          posture: deviceSeen.posture,
+          signals: deviceSeen.signals,
+          attestation: attested ? attested.state : null,
+          attestationReason: attested?.reason || "",
+        };
+      }
       if (result.source !== "disabled") this.enqueue(info, result, durationMs, now);
       const flush = this.maybeFlush();
       if (flush) background.push(flush);
@@ -1071,6 +1117,10 @@ export class ShieldClient {
       reason: trunc(result.reason, 500),
       is_incident: incident,
       ...(result.identity ? { traffic_class: result.identity.kind } : {}),
+      ...(result.device ? { device_posture: result.device.posture, device_signals: result.device.signals } : {}),
+      ...(result.device?.attestation
+        ? { device_attestation: result.device.attestation, device_attestation_reason: trunc(result.device.attestationReason, 300) }
+        : {}),
       details: {
         source: "middleware",
         sdk_version: SDK_VERSION,
