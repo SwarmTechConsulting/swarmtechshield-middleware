@@ -44,7 +44,16 @@ const MAX_HEADER_REPORT = 16_384;
 const MAX_TOKEN = 12_000;
 const MAX_SMALL = 2_048;
 const MAX_SIGNALS = 8;
-const BASE64ISH = /^[A-Za-z0-9+/=_.\-]+$/;
+/** Base64 / base64url characters plus "." (JWS separators), checked one character at a time. */
+function isBase64ish(v: string): boolean {
+  for (let i = 0; i < v.length; i++) {
+    const c = v.charCodeAt(i);
+    const ok = (c >= 48 && c <= 57) || (c >= 65 && c <= 90) || (c >= 97 && c <= 122)
+      || c === 43 || c === 47 || c === 61 || c === 95 || c === 46 || c === 45; // + / = _ . -
+    if (!ok) return false;
+  }
+  return true;
+}
 
 const SIGNAL_POSTURE: Record<DeviceSignal, DevicePosture> = {
   tampered: "tampered", hook: "tampered", debugger: "tampered", mock_location: "tampered",
@@ -56,7 +65,7 @@ const stronger = (a: DevicePosture, b: DevicePosture): DevicePosture => (RANK[b]
 function boundedToken(value: unknown, max: number): string {
   if (typeof value !== "string") return "";
   const v = value.trim();
-  return v && v.length <= max && BASE64ISH.test(v) ? v : "";
+  return v && v.length <= max && isBase64ish(v) ? v : "";
 }
 
 /** Bounds an untrusted attestation claim. Anything malformed is dropped (and so counts as unattested). */
@@ -267,6 +276,18 @@ async function cacheKey(claim: AttestationClaim, method: string, path: string): 
 
 /** attestDevice's URL, next to the syncRuleCache URL the client already has ("" if it can't be derived). */
 export function attestUrlFrom(syncUrl: string): string {
-  const m = /^(.*\/)syncRuleCache\/?(?:\?.*)?$/.exec(syncUrl || "");
-  return m ? `${m[1]}attestDevice` : "";
+  let url: URL;
+  try {
+    url = new URL(syncUrl);
+  } catch {
+    return "";
+  }
+  const parts = url.pathname.split("/");
+  if (parts[parts.length - 1] === "") parts.pop();
+  if (parts[parts.length - 1] !== "syncRuleCache") return "";
+  parts[parts.length - 1] = "attestDevice";
+  url.pathname = parts.join("/");
+  url.search = "";
+  url.hash = "";
+  return url.toString();
 }

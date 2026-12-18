@@ -135,3 +135,9 @@ test("matches Shield's device posture module on the same inputs when both are ch
     assert.deepEqual({ ...a }, { ...b }, JSON.stringify(raw));
   }
 });
+
+test("attestDevice URL handles a trailing slash and query string", () => {
+  assert.equal(attestUrlFrom("https://x.example/functions/syncRuleCache/?a=1"), "https://x.example/functions/attestDevice");
+  assert.equal(attestUrlFrom("not a url"), "");
+  assert.equal(attestUrlFrom("https://x.example/functions/syncRuleCacheX"), "");
+});
