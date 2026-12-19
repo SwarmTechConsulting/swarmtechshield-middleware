@@ -411,7 +411,7 @@ Set `resilience: false` to turn all of this off.
 | `verification` | `true` | Answer signed probes from the SwarmTech Shield checker. |
 | `resilience` | on | Under-attack mode, load shedding and early rejection: `{ underAttack, auto, burst, enforceInspection, loadShedding, loadProbe }`, or `false`. |
 | Adapters: `getUser` | none | Return the signed-in account for per-account limits. |
-| `onError` | none | `(error, context) => void` for sync, log and configuration problems. |
+| `onError` | none | `(error, context) => void` for sync, log and configuration problems, and (context `update`) a one-time notice when SwarmTech Shield reports a newer middleware. Without it, that notice goes to `console.warn`. |
 | Response: `blockedStatus`, `blockedBody`, `throttledStatus`, `retryAfterSeconds` | 403, `"Forbidden"`, 429, 60 | What blocked visitors receive. The body never names the rule. |
 | Adapters: `skip`, `getClientIp`, `trustedHeader`, `trustedProxyCount`, `countryHeader`, `onBlocked` (Express) | | See above. |
 
