@@ -360,7 +360,7 @@ test("reports its runtime and says once when a newer middleware is out", async (
   assert.equal(mock.state.syncCalls[0].runtime, "node");
   const notes = errors.filter(([ctx]) => ctx === "update");
   assert.equal(notes.length, 1);
-  assert.match(notes[0][1], new RegExp(`99\\.0\\.0 \\(this app runs ${SDK_VERSION.replace(/\./g, "\\.")}\\)`));
+  assert.ok(notes[0][1].includes(`99.0.0 (this app runs ${SDK_VERSION})`), notes[0][1]);
   assert.equal(client.status().latestSdk, "99.0.0");
   c.advance(31_000);
   await (await client.check({ ip: "198.51.100.1" })).background;
