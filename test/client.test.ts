@@ -347,3 +347,39 @@ test("a cross-site request is blocked but never turns into an IP block", async (
   assert.equal(direct.verdict, "blocked");
   assert.equal((await client.check({ ip: "198.51.100.21", path: "/" })).verdict, "blocked");
 });
+
+test("reports its runtime and says once when a newer middleware is out", async (t) => {
+  const { SDK_VERSION, olderVersion } = await import("../src/client.ts");
+  const mock = await startMock();
+  t.after(() => mock.close());
+  mock.state.latestSdk = "99.0.0";
+  const c = clock();
+  const errors: [string, string][] = [];
+  const client = createClient(opts(mock, c, { logUrl: undefined, onError: (e, ctx) => errors.push([ctx, e.message]) }));
+  await client.check({ ip: "198.51.100.1" });
+  assert.equal(mock.state.syncCalls[0].runtime, "node");
+  const notes = errors.filter(([ctx]) => ctx === "update");
+  assert.equal(notes.length, 1);
+  assert.match(notes[0][1], new RegExp(`99\\.0\\.0 \\(this app runs ${SDK_VERSION.replace(/\./g, "\\.")}\\)`));
+  assert.equal(client.status().latestSdk, "99.0.0");
+  c.advance(31_000);
+  await (await client.check({ ip: "198.51.100.1" })).background;
+  assert.equal(errors.filter(([ctx]) => ctx === "update").length, 1, "said only once");
+
+  assert.equal(olderVersion("0.15.0", "0.16.0"), true);
+  assert.equal(olderVersion("0.16.0", "0.16.0"), false);
+  assert.equal(olderVersion("1.0.0", "0.99.9"), false);
+});
+
+test("no update notice when the client is current or the server sends junk", async (t) => {
+  const { SDK_VERSION } = await import("../src/client.ts");
+  for (const latest of [SDK_VERSION, "0.0.1", "not-a-version"]) {
+    const mock = await startMock();
+    t.after(() => mock.close());
+    mock.state.latestSdk = latest;
+    const errors: string[] = [];
+    const client = createClient(opts(mock, clock(), { logUrl: undefined, onError: (_e, ctx) => errors.push(ctx) }));
+    await client.check({ ip: "198.51.100.1" });
+    assert.ok(!errors.includes("update"), `no notice for ${latest}`);
+  }
+});

@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- **Update notices.** When SwarmTech Shield's sync answer carries `latest_sdk` and it is newer than the installed version, the middleware says so once in the app's logs (`onError` with context `update`, or `console.warn` when no `onError` is set), with the version to install. `status().latestSdk` shows it.
+- **Runtime on sync.** Full syncs report the runtime (`deno`, `node`, `bun`, `workers` or `unknown`) so the console can show the right update steps for each app.
+
 ## 0.16.0 (2026-12-18)
 
 Mobile device posture and attestation (December 2026). The console applies device rules only to apps on 0.16.0 or later.

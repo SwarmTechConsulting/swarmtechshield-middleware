@@ -241,7 +241,31 @@ interface SyncResponse {
   threat_lists?: Record<string, ThreatListPayload>;
   /** Sample rate (0–1) for logging allowed requests, set by the workspace's plan. Blocked and throttled are always logged. */
   log_allowed_rate?: number;
+  /** The newest middleware version SwarmTech Shield knows of, so an older client can say it should be updated. */
+  latest_sdk?: string;
   error?: string;
+}
+
+/** Which JavaScript runtime this is, reported on full syncs so the console can show the right update steps. */
+export function detectRuntime(): "deno" | "bun" | "node" | "workers" | "unknown" {
+  const g = globalThis as Record<string, any>;
+  try {
+    if (g.Deno?.version?.deno) return "deno";
+    if (g.Bun?.version) return "bun";
+    if (g.navigator?.userAgent === "Cloudflare-Workers") return "workers";
+    if (g.process?.versions?.node) return "node";
+  } catch {
+    /* an unusual global: fall through */
+  }
+  return "unknown";
+}
+
+/** True when version a is older than b (major.minor.patch; anything else compares as 0). */
+export function olderVersion(a: string, b: string): boolean {
+  const p = (v: string) => String(v).replace(/^v/, "").split(/[.-]/).slice(0, 3).map((x) => parseInt(x, 10) || 0);
+  const x = p(a), y = p(b);
+  for (let i = 0; i < 3; i++) if (x[i] !== y[i]) return x[i] < y[i];
+  return false;
 }
 
 type Hit = [time: number, method: string, path: string];
@@ -307,6 +331,8 @@ export class ShieldClient {
   private ipSource: IpSource | null = null;
   private probes: ProbeVerifier | null;
   private reportDeps: boolean;
+  private updateNoticeGiven = false;
+  private latestSdk: string | null = null;
   private resilience: Resilience | null;
   private shedLog = { count: 0, at: 0 };
   private challenge: Challenge | null;
@@ -893,6 +919,7 @@ export class ShieldClient {
   status() {
     return {
       sdkVersion: SDK_VERSION,
+      latestSdk: this.latestSdk,
       ready: this.lastSyncOk > 0,
       disabled: this.disabled,
       ruleVersion: this.version,
@@ -956,6 +983,7 @@ export class ShieldClient {
         connection_key: this.opts.connectionKey,
         client_version: full ? null : this.version,
         sdk_version: SDK_VERSION,
+        ...(full ? { runtime: detectRuntime() } : {}),
         ...(full && this.reportDeps && Object.keys(deps).length ? { dependencies: deps } : {}),
         ...(full && this.ipSource ? { ip_source: this.ipSource } : {}),
         // The threat-list versions held, so the server only sends lists that changed.
@@ -1003,6 +1031,7 @@ export class ShieldClient {
       }
       if (body.version !== undefined) this.version = body.version;
       this.lastSyncOk = this.clock();
+      this.noteLatest(body.latest_sdk);
     } catch (err) {
       this.report(err as Error, "sync");
     }
@@ -1232,6 +1261,17 @@ export class ShieldClient {
       source,
       decision: null,
     };
+  }
+
+  /** Say once, in the app's logs, that a newer middleware is out. */
+  private noteLatest(latest: unknown) {
+    if (this.updateNoticeGiven || typeof latest !== "string" || !/^\d{1,4}\.\d{1,4}\.\d{1,4}$/.test(latest)) return;
+    if (!olderVersion(SDK_VERSION, latest)) return;
+    this.updateNoticeGiven = true;
+    this.latestSdk = latest;
+    const msg = `A newer SwarmTech Shield middleware is available: ${latest} (this app runs ${SDK_VERSION}). Update @swarmtechshield/middleware to ${latest} and redeploy. In the SwarmTech Shield console, Protected apps > Update shows the steps for this app.`;
+    if (this.opts.onError) this.report(new Error(msg), "update");
+    else console.warn(`[swarmtechshield] ${msg}`);
   }
 
   private report(err: Error, context: string) {
