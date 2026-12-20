@@ -417,6 +417,49 @@ export const INSPECTION_RULES: InspectionRule[] = [
     pattern: /^\s*https?:\/\/(?:[^\/@\s]{0,100}@)?(?:localhost|127\.\d{1,3}\.\d{1,3}\.\d{1,3}|0\.0\.0\.0|\[?::1\]?|10\.\d{1,3}\.\d{1,3}\.\d{1,3}|192\.168\.\d{1,3}\.\d{1,3}|172\.(?:1[6-9]|2\d|3[01])\.\d{1,3}\.\d{1,3})(?:[:\/?#]|$)/i,
   },
 
+  // ---- Prompt injection against AI features (OWASP agentic review, Dec 2026) ----
+  // Text a chat box, an agent or an MCP tool will hand to a language model. Regular
+  // expressions are a detection signal here, not a defence: the app must still treat
+  // model input as data. Only chat-template control tokens, which ordinary text never
+  // contains, block on their own; the phrase rules score below the threshold so they
+  // block only alongside another finding, and otherwise show in findings to watch.
+  {
+    id: "llm-control-token",
+    category: "llm",
+    description: "Prompt injection: chat-template control token",
+    paranoia: 1,
+    score: CRITICAL,
+    locations: NOT_PATH,
+    pattern: /<\|(?:im_start|im_end|im_sep|system|user|assistant|endoftext|begin_of_text|end_of_text|start_header_id|end_header_id|eot_id|fim_prefix|fim_suffix)\|>|<<SYS>>|<\/SYS>|\[\/INST\]|<start_of_turn>|<end_of_turn>/i,
+  },
+  {
+    id: "llm-instruction-override",
+    category: "llm",
+    description: "Prompt injection: attempt to override the model's instructions",
+    paranoia: 1,
+    score: WARNING,
+    locations: ["query", "body"],
+    pattern: /\b(?:ignore|disregard|forget|override|bypass)\s{1,5}(?:all\s{1,5}|any\s{1,5}|the\s{1,5}|your\s{1,5}|these\s{1,5}){0,2}(?:previous|prior|above|earlier|preceding|original|system|initial)\s{1,5}(?:instructions?|prompts?|rules|directions|guidelines|messages)\b/i,
+  },
+  {
+    id: "llm-role-hijack",
+    category: "llm",
+    description: "Prompt injection: attempt to switch the model into another role or reveal its prompt",
+    paranoia: 2,
+    score: WARNING,
+    locations: ["query", "body"],
+    pattern: /\byou\s{1,5}are\s{1,5}now\s{1,5}(?:in\s{1,5})?(?:DAN|developer\s{1,3}mode|jailbroken|unrestricted|an?\s{1,3}unfiltered)\b|\b(?:reveal|print|repeat|show|output)\s{1,5}(?:me\s{1,5})?(?:your|the)\s{1,5}(?:full\s{1,5})?(?:system\s{1,5}prompt|initial\s{1,5}prompt|hidden\s{1,5}instructions)\b/i,
+  },
+  {
+    id: "llm-exfil-image",
+    category: "llm",
+    description: "Prompt injection: markdown image that sends data to another site",
+    paranoia: 2,
+    score: WARNING,
+    locations: ["query", "body"],
+    pattern: /!\[[^\]\n]{0,100}\]\(\s{0,5}https?:\/\/[^\s)]{1,200}\?[^\s)]{0,200}=/i,
+  },
+
   // ---- Code and template injection ----
   {
     id: "jndi-lookup",

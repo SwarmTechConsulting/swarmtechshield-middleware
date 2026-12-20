@@ -169,7 +169,7 @@ The engine (`src/engine.ts`) runs these checks in order:
 
 ## Deep request inspection
 
-Inspection looks inside the whole request, not just the URL, so an injection sent in a POST body or a cookie is caught. It covers SQL injection, cross-site scripting, path traversal and file inclusion, command injection, SSRF, template injection (SSTI), XXE, NoSQL injection, prototype pollution, Log4Shell-style `${jndi:}` lookups, and probes for sensitive files such as `.env` and `.git`.
+Inspection looks inside the whole request, not just the URL, so an injection sent in a POST body or a cookie is caught. It covers SQL injection, cross-site scripting, path traversal and file inclusion, command injection, SSRF, template injection (SSTI), XXE, NoSQL injection, prototype pollution, Log4Shell-style `${jndi:}` lookups, and probes for sensitive files such as `.env` and `.git`. It also flags prompt injection aimed at AI features (category `llm`): chat-template control tokens such as `<|im_start|>` block on their own, while phrases like "ignore previous instructions" score below the threshold and show in findings, because pattern matching is a detection signal, not a defence. Treat anything you pass to a model as data either way.
 
 Each finding adds to an anomaly score, the way the OWASP Core Rule Set works. One high-confidence finding (score 5) blocks on its own; weaker hints only block when several appear together. This keeps both evasion and false alarms low.
 

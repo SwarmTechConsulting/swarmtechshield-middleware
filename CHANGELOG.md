@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- **Prompt-injection inspection** (category `llm`, OWASP agentic guidance). `llm-control-token` (paranoia 1, blocks): chat-template control tokens such as `<|im_start|>`, `<<SYS>>`, `[/INST]` in the query, headers, cookies or body. `llm-instruction-override` (paranoia 1, score 3, below the default threshold): "ignore/disregard previous instructions" phrasing, recorded as a finding and blocking only alongside another finding. `llm-role-hijack` and `llm-exfil-image` (paranoia 2, score 3): "you are now in developer mode" / "reveal your system prompt", and markdown images that carry data to another site. Switch off with `disabledRules: ["llm"]`.
 - **Update notices.** When SwarmTech Shield's sync answer carries `latest_sdk` and it is newer than the installed version, the middleware says so once in the app's logs (`onError` with context `update`, or `console.warn` when no `onError` is set), with the version to install. `status().latestSdk` shows it.
 - **Runtime on sync.** Full syncs report the runtime (`deno`, `node`, `bun`, `workers` or `unknown`) so the console can show the right update steps for each app.
 
