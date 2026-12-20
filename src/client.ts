@@ -47,7 +47,7 @@ import {
   translateRules, type AttestationVerdict, type DeviceReport,
 } from "./device.ts";
 
-export const SDK_VERSION = "0.16.0";
+export const SDK_VERSION = "0.17.0";
 
 export type FailMode = "open" | "closed";
 
