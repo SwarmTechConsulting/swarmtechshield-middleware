@@ -1,6 +1,5 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { createHash } from "node:crypto";
 import { createClient } from "../src/client.ts";
 import { OutcomeTracker, DEFAULT_SPRAY } from "../src/defence.ts";
 import { checkBreachedPassword, PasswordTagger, sipHash24 } from "../src/passwords.ts";
@@ -121,12 +120,17 @@ test("client: the password is in no log, status or stored state", async (t) => {
 
 /* ---------------- breached passwords ---------------- */
 
-const sha1 = (s: string) => createHash("sha1").update(s).digest("hex").toUpperCase();
+/** SHA-1 of the passwords the stand-in knows (printf <password> | sha1sum). */
+const SHA1: Record<string, string> = {
+  password: "5BAA61E4C9B93F3F0682250B6CF8331B7EE68FD8",
+  padded: "35B1AC6F9CC1A7D2B46D057C6858B3AF47086AE9",
+  rare: "D5E62FC1FC3B3A64EA4FC20D640432C8BD216663",
+};
 /** A stand-in for the range API holding one password. */
 function rangeApi(password: string, count: number, calls: { url: string; init: any }[] = []) {
   return (async (url: string, init: any) => {
     calls.push({ url, init });
-    const hit = url.endsWith(sha1(password).slice(0, 5)) ? `\r\n${sha1(password).slice(5)}:${count}` : "";
+    const hit = url.endsWith(SHA1[password].slice(0, 5)) ? `\r\n${SHA1[password].slice(5)}:${count}` : "";
     return new Response(`0018A45C4D1DEF81644B54AB7F969B88D65:1${hit}\r\n${"F".repeat(35)}:0`);
   }) as unknown as typeof fetch;
 }
@@ -137,7 +141,7 @@ test("a breached password is found, sending only a 5-character hash prefix", asy
   assert.deepEqual(r, { breached: true, count: 52256179, checked: true });
   assert.equal(calls[0].url, "https://api.pwnedpasswords.com/range/5BAA6");
   const sent = JSON.stringify(calls);
-  assert.ok(!sent.includes(sha1("password").slice(5)) && !sent.includes('"password"'));
+  assert.ok(!sent.includes(SHA1.password.slice(5)) && !sent.includes('"password"'));
   assert.equal(calls[0].init.headers["add-padding"], "true");
 });
 
