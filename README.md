@@ -237,7 +237,7 @@ app.use(SwarmTechShield.express({ ...shield, getUser: (req) => req.body?.email }
 
 app.post("/login", async (req, res) => {
   const ok = await signIn(req.body.email, req.body.password);
-  SwarmTechShield.reportOutcome(shield, { type: "login", ip: req.ip, user: req.body.email, success: ok });
+  SwarmTechShield.reportOutcome(shield, { type: "login", ip: req.ip, user: req.body.email, success: ok, password: req.body.password });
   // ...
 });
 ```
@@ -270,6 +270,32 @@ app.post("/login", async (req, res) => {
 ```
 
 Blocking IPs is pointless against a pool that uses each one once, so the defence never blocks addresses. Each episode is reported to SwarmTech Shield once (as an incident with counts only: failures, IPs, accounts, failure rate; usernames never leave your app), where it raises an alert and can run automations. Tune it with `outcomes: { login: { distributed: { minFailures, minIps, minUsers, minFailureRatio, windowSeconds, cooldownSeconds, response } } }`, or switch it off with `distributed: false`. `client.status().loginDefence` shows whether it's on.
+
+#### One password tried on many accounts (password spraying)
+
+Spraying tries a common password such as `Summer2026!` on account after account, so no account and no IP collects enough failures to stand out. Pass `password` in your login reports, as above, and the middleware notices the password instead: when the same one has **failed for 10 different accounts within an hour**, login defence switches on for login paths until 10 minutes after the last such failure. `response` works as in the table above, and the default is the same soft challenge.
+
+The password never leaves your app and is never stored. `reportOutcome()` immediately turns it into a 64-bit tag (SipHash under a random key that exists only in that server's memory), keeps only the tag, and only for failed logins. Tags are never logged or uploaded: SwarmTech Shield receives the counts alone. Without `password` in the reports this check stays off and everything else works as before.
+
+Tune it with `outcomes: { login: { spray: { minUsers, windowSeconds, cooldownSeconds, response } } }`, or switch it off with `spray: false`. `client.status().loginDefence.spray` shows a spray in progress. Counts are per server and are lost on a restart, so an app spread over many servers or short-lived functions sees only part of a slow spray on each; lower `minUsers` there. A large site where many people mistype the same very common password may want it higher.
+
+#### Breached passwords at sign-up
+
+Stuffing works because people reuse passwords that have already leaked. Refuse those when a password is chosen: at sign-up, and on password change and reset.
+
+```js
+import { checkBreachedPassword } from "@swarmtechshield/middleware";
+
+app.post("/signup", async (req, res) => {
+  const { breached } = await checkBreachedPassword(req.body.password);
+  if (breached) return res.status(400).json({ error: "This password has appeared in a data breach. Please choose another." });
+  // ... create the account
+});
+```
+
+It asks the free [Pwned Passwords](https://haveibeenpwned.com/Passwords) service, sending only the first 5 characters of the password's SHA-1 hash; the password, the full hash and the account stay in your app, and nothing goes to SwarmTech Shield. The call is made only when you make it, never while requests are being screened. Your server must be able to reach `api.pwnedpasswords.com`.
+
+It never throws. If the service can't be reached within 2 seconds the answer is `{ breached: false, checked: false, error }`, so sign-ups keep working; look at `checked` if you would rather refuse. Options: `{ minCount, timeoutMs, rangeUrl, fetch }`, where `minCount` ignores passwords seen fewer times and `rangeUrl` points at a mirror you host.
 
 ### Source reputation (threat lists)
 
