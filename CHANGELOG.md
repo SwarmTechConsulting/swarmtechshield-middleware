@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+## 0.18.0 (2026-12-25)
+
 Password spraying and breached passwords (December 2026).
 
 - **Password spraying.** Pass `password` in login reports (`reportOutcome({ type: "login", …, password })`) and the middleware notices the same password failing for many accounts: 10 accounts within an hour by default. Login defence then switches on with the same soft challenge as credential stuffing, and the episode is reported once, with counts only (`kind: "password_spray"`). The password is turned into a random-keyed tag at once and is never stored, logged or sent. Configure with `outcomes.login.spray`, or `false`. Apps that don't pass `password` see no change.
