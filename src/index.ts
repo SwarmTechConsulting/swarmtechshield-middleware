@@ -10,6 +10,7 @@ import { decorate, toResponse } from "./adapters/shared.ts";
 import { edgeGateway } from "./adapters/edge.ts";
 import { createClient, getClient } from "./client.ts";
 import * as engine from "./engine.ts";
+import { checkBreachedPassword } from "./passwords.ts";
 import type { ShieldOptions } from "./client.ts";
 import type { OutcomeReport } from "./defence.ts";
 
@@ -32,6 +33,7 @@ export const SwarmTechShield = {
   toResponse,
   decorate,
   reportOutcome,
+  checkBreachedPassword,
   createClient,
   getClient,
   engine,
@@ -39,7 +41,7 @@ export const SwarmTechShield = {
 
 export default SwarmTechShield;
 
-export { express, nextjs, cloudflare, base44, screenRequest, edgeGateway, toResponse, decorate, reportOutcome, createClient, getClient, engine };
+export { express, nextjs, cloudflare, base44, screenRequest, edgeGateway, toResponse, decorate, reportOutcome, checkBreachedPassword, createClient, getClient, engine };
 export { ShieldClient, SDK_VERSION } from "./client.ts";
 export type { ShieldOptions, RequestInfo, CheckResult, CheckSource, FailMode } from "./client.ts";
 export type { ExpressOptions } from "./adapters/express.ts";
@@ -58,7 +60,7 @@ export type {
   Location,
   Paranoia,
 } from "./inspect.ts";
-export { honeypotFieldHtml, signProbe, satisfies, DEFAULT_DECOY_PATHS, DEFAULT_OUTCOME_RULES, PROBE_HEADER, SERVICE_HEADER } from "./defence.ts";
+export { honeypotFieldHtml, signProbe, satisfies, DEFAULT_DECOY_PATHS, DEFAULT_OUTCOME_RULES, DEFAULT_DISTRIBUTED, DEFAULT_SPRAY, PROBE_HEADER, SERVICE_HEADER } from "./defence.ts";
 export type { ServiceIdentity } from "./defence.ts";
 export type {
   DecoyOptions,
@@ -67,10 +69,14 @@ export type {
   OutcomeReport,
   OutcomeRule,
   OutcomeType,
+  DistributedRule,
+  SprayRule,
+  StuffingStats,
   VirtualPatch,
   ActivePatch,
   ProbeResult,
 } from "./defence.ts";
+export type { BreachCheckOptions, BreachCheckResult } from "./passwords.ts";
 export { DEFAULT_PRIORITY_PATHS } from "./resilience.ts";
 export type { ResilienceOptions, ResilienceState } from "./resilience.ts";
 export { ResponseSignals, STATIC_ASSETS } from "./responses.ts";

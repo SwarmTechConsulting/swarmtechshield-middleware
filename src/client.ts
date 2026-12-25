@@ -173,14 +173,14 @@ export interface CheckResult {
   /** Set when the request carried a valid service-identity token (see SERVICE_HEADER). */
   identity?: { id: string; name: string; kind: "service" | "synthetic" };
   /**
-   * Set on login paths while credential stuffing is in progress (outcomes.login.distributed,
-   * response "challenge"): the request is allowed, but ask for a CAPTCHA or a second factor.
+   * Set on login paths while credential stuffing or password spraying is in progress
+   * (outcomes.login.distributed and outcomes.login.spray, response "challenge"): the request is allowed, but ask for a CAPTCHA or a second factor.
    */
   challenge?: { reason: string };
   /** Set when the middleware must answer itself for a challenge rule: the challenge page, a 403 for
    *  non-page requests, or the redirect (with the pass cookie) after a passed challenge. */
   challengeResponse?: ChallengeResponse;
-  /** Set on the one request that reported the start of a credential-stuffing episode. */
+  /** Set on the one request that reported the start of a credential-stuffing or password-spraying episode. */
   stuffingEpisode?: StuffingStats;
   /** Set when the request was shed because the server is overloaded (send a 503). */
   shed?: boolean;
@@ -1109,7 +1109,7 @@ export class ShieldClient {
 
   private enqueue(info: RequestInfo, result: Omit<CheckResult, "durationMs" | "background">, durationMs: number, now: number, extra: Record<string, unknown> = {}) {
     if (!this.opts.logUrl) return;
-    // The start of a credential-stuffing episode is always reported, even when allowed traffic isn't logged.
+    // The start of a credential-stuffing or password-spraying episode is always reported, even when allowed traffic isn't logged.
     if (result.verdict === "allowed" && !result.stuffingEpisode && !extra.challenge) {
       const rate = this.allowedLogRate();
       if (rate <= 0) return;

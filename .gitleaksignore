@@ -4,3 +4,6 @@
 # Throwaway Ed25519 test key pair in the gateway signing test (branch
 # feat/signed-gateway-requests). Marked TEST ONLY in the file, never used by an app.
 53bd6c161eae4e73bfc620605519fa14479eba86:test/gateway.test.ts:generic-api-key:9
+
+# SHA-1 of the literal word "password", a fixture for the breached-password test.
+a65a9175ed30502145b43a474fe0c08eed342f7d:test/passwords.test.ts:generic-api-key:125

@@ -2,6 +2,12 @@
 
 ## Unreleased
 
+Password spraying and breached passwords (December 2026).
+
+- **Password spraying.** Pass `password` in login reports (`reportOutcome({ type: "login", …, password })`) and the middleware notices the same password failing for many accounts: 10 accounts within an hour by default. Login defence then switches on with the same soft challenge as credential stuffing, and the episode is reported once, with counts only (`kind: "password_spray"`). The password is turned into a random-keyed tag at once and is never stored, logged or sent. Configure with `outcomes.login.spray`, or `false`. Apps that don't pass `password` see no change.
+- **Breached passwords.** New `checkBreachedPassword(password)` for sign-up, password change and reset. It looks the password up in Pwned Passwords by the first 5 characters of its SHA-1 hash, and answers `checked: false` instead of failing when the service can't be reached.
+- `status().loginDefence` gains `spray`; its `active` and `until` now cover both kinds of attack.
+
 ## 0.17.0 (2026-12-20)
 
 Prompt-injection inspection and update notices (December 2026).

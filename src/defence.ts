@@ -15,6 +15,7 @@
 import { collectParts, variants, type InspectionInput, type Location } from "./inspect.ts";
 import { compileLinear, LinearRegexError, type LinearRegex } from "./linearRegex.ts";
 import { ipMatches, isValidIpSpec } from "./engine.ts";
+import { PasswordTagger } from "./passwords.ts";
 
 /* ------------------------------------------------------------------ */
 /* Hashing helpers                                                     */
@@ -357,6 +358,11 @@ export interface OutcomeReport {
   success: boolean;
   /** Payments: a non-sensitive card fingerprint from your payment provider (never the card number). */
   fingerprint?: string;
+  /**
+   * Logins: the password that was tried. Used only to notice one password being tried on many
+   * accounts. It is turned into a random-keyed tag at once and never stored, logged or sent.
+   */
+  password?: string;
 }
 
 export interface OutcomeRule {
@@ -377,7 +383,32 @@ export interface OutcomeRule {
   /** Login only: app-wide detection of credential stuffing spread across many IPs.
    *  Override any of the DEFAULT_DISTRIBUTED settings, or false to switch it off. */
   distributed?: Partial<DistributedRule> | false;
+  /** Login only: detection of one password tried on many accounts. Needs `password` in the
+   *  login reports. Override any of the DEFAULT_SPRAY settings, or false to switch it off. */
+  spray?: Partial<SprayRule> | false;
 }
+
+/**
+ * Password spraying tries one common password on many accounts, slowly and from many IPs,
+ * so no account and no IP collects enough failures to stand out. The password itself does:
+ * when it has failed for `minUsers` accounts within `windowSeconds`, login defence switches
+ * on, until `cooldownSeconds` after the last such failure.
+ */
+export interface SprayRule {
+  windowSeconds: number;
+  /** Distinct accounts the same password failed for. */
+  minUsers: number;
+  cooldownSeconds: number;
+  /** As for DistributedRule. */
+  response: DistributedRule["response"];
+}
+
+export const DEFAULT_SPRAY: SprayRule = {
+  windowSeconds: 3600,
+  minUsers: 10,
+  cooldownSeconds: 600,
+  response: "challenge",
+};
 
 /**
  * Credential stuffing from a proxy pool tries each IP and each account only once
@@ -425,6 +456,8 @@ export interface StuffingStats {
   users: number;
   failureRatio: number;
   since: string;
+  /** Set for password spraying; the figures then cover only failures with a sprayed password. */
+  kind?: "password_spray";
 }
 
 export interface LoginDefence {
@@ -447,6 +480,7 @@ export const DEFAULT_OUTCOME_RULES: Record<OutcomeType, OutcomeRule> = {
     maxUsersPerIp: 10,
     action: "throttle",
     distributed: DEFAULT_DISTRIBUTED,
+    spray: DEFAULT_SPRAY,
   },
   payment: {
     paths: ["/checkout*", "/pay*", "/payment*", "/api/payment*", "/api/checkout*", "/orders*"],
@@ -476,6 +510,8 @@ const MAX_KEYS = 50_000;
 const MAX_LOGIN_EVENTS = 20_000;
 const KNOWN_GOOD_MS = 7 * 86_400_000;
 const MAX_EVENTS_PER_KEY = 500;
+const MAX_PASSWORD_TAGS = 20_000;
+const MAX_USERS_PER_PASSWORD = 1_000;
 
 export interface OutcomeVerdict {
   type: OutcomeType;
@@ -496,6 +532,14 @@ export class OutcomeTracker {
   private lastEval = 0;
   private lastStats: StuffingStats | null = null;
   private dist: DistributedRule | null = null;
+  // Failed logins by password tag, then by account tag. Oldest first in both maps.
+  private spray: SprayRule | null = null;
+  private tagger: PasswordTagger | null = null;
+  private byPassword = new Map<bigint, Map<bigint, { t: number; ip?: string }>>();
+  private sprayUntil = 0;
+  private sprayStart = 0;
+  private sprayReported = true;
+  private sprayStats: StuffingStats | null = null;
 
   private clock: () => number;
 
@@ -508,8 +552,46 @@ export class OutcomeTracker {
       if (type === "login" && rule.distributed !== false) {
         this.dist = { ...DEFAULT_DISTRIBUTED, ...(rule.distributed || {}) };
       }
+      if (type === "login" && rule.spray !== false) {
+        this.spray = { ...DEFAULT_SPRAY, ...(rule.spray || {}) };
+        this.tagger = new PasswordTagger();
+      }
       this.rules[type] = rule;
     }
+  }
+
+  /** Count a failed login against the password that was tried. Only tags are kept. */
+  private notePassword(password: unknown, user: string, ip: string | undefined, now: number) {
+    const rule = this.spray;
+    const pw = this.tagger?.tag("password", password);
+    const who = this.tagger?.tag("user", user);
+    if (!rule || pw == null || who == null) return;
+    // Re-inserting keeps the maps in order of last use, so flooding us with random
+    // passwords pushes out those random ones, not the one being sprayed.
+    const users = this.byPassword.get(pw) ?? new Map<bigint, { t: number; ip?: string }>();
+    this.byPassword.delete(pw);
+    this.byPassword.set(pw, users);
+    if (this.byPassword.size > MAX_PASSWORD_TAGS) this.byPassword.delete(this.byPassword.keys().next().value as bigint);
+    users.delete(who);
+    users.set(who, { t: now, ip });
+    if (users.size > MAX_USERS_PER_PASSWORD) users.delete(users.keys().next().value as bigint);
+    const since = now - rule.windowSeconds * 1000;
+    for (const [k, v] of users) {
+      if (v.t >= since) break;
+      users.delete(k);
+    }
+    if (users.size < rule.minUsers) return;
+    if (now > this.sprayUntil) {
+      this.sprayStart = now;
+      this.sprayReported = false;
+    }
+    this.sprayUntil = now + rule.cooldownSeconds * 1000;
+    const ips = new Set<string>();
+    for (const v of users.values()) if (v.ip) ips.add(v.ip);
+    this.sprayStats = {
+      kind: "password_spray", failures: users.size, attempts: users.size, ips: ips.size, users: users.size,
+      failureRatio: 1, since: new Date(this.sprayStart).toISOString(),
+    };
   }
 
   private push(map: Map<string, Event[]>, key: string, ev: Event) {
@@ -540,6 +622,7 @@ export class OutcomeTracker {
       if (list) for (const e of list) if (!e.ok) e.ok = true;
     }
     if (r.type === "login") {
+      if (!r.success && r.password && ev.user) this.notePassword(r.password, ev.user, r.ip, ev.t);
       this.logins.push({ t: ev.t, ok: ev.ok, ip: r.ip, user: ev.user });
       if (this.logins.length > MAX_LOGIN_EVENTS) this.logins.splice(0, this.logins.length - MAX_LOGIN_EVENTS);
       if (r.success && r.ip) {
@@ -586,32 +669,54 @@ export class OutcomeTracker {
   /** Is app-wide login defence on, and what should it do for this request? */
   loginDefence(path: string, ip: string): LoginDefence | null {
     const rule = this.rules.login;
-    const dist = this.dist;
-    if (!rule || !dist) return null;
+    if (!rule || !this.onPaths(rule, path)) return null;
     const now = this.clock();
-    const stats = this.stuffing(now);
-    if (!stats || now > this.defenceUntil || !this.onPaths(rule, path)) return null;
-    const response = dist.response;
     const seen = ip ? this.knownGood.get(ip) : undefined;
     const known = seen !== undefined && now - seen < KNOWN_GOOD_MS;
-    const out: LoginDefence = {
-      response,
-      throttle: response === "throttle-unknown" && !known,
-      reason: `Credential stuffing in progress: ${stats.failures} failed logins from ${stats.ips} IPs for ${stats.users} accounts in ${Math.round(dist.windowSeconds / 60)} min`,
-    };
-    if (!this.episodeReported) {
-      this.episodeReported = true;
-      out.episode = stats;
+    const active: LoginDefence[] = [];
+    const stats = this.stuffing(now);
+    if (this.dist && stats && now <= this.defenceUntil) {
+      const d: LoginDefence = {
+        response: this.dist.response,
+        throttle: this.dist.response === "throttle-unknown" && !known,
+        reason: `Credential stuffing in progress: ${stats.failures} failed logins from ${stats.ips} IPs for ${stats.users} accounts in ${Math.round(this.dist.windowSeconds / 60)} min`,
+      };
+      if (!this.episodeReported) d.episode = stats;
+      active.push(d);
     }
-    return out;
+    const sprayed = this.sprayStats;
+    if (this.spray && sprayed && now <= this.sprayUntil) {
+      const d: LoginDefence = {
+        response: this.spray.response,
+        throttle: this.spray.response === "throttle-unknown" && !known,
+        reason: `Password spraying in progress: the same password failed for ${sprayed.users} accounts from ${sprayed.ips} IPs in ${Math.round(this.spray.windowSeconds / 60)} min`,
+      };
+      if (!this.sprayReported) d.episode = sprayed;
+      active.push(d);
+    }
+    if (!active.length) return null;
+    // Both can be on at once: the stricter response wins, and each start is reported on
+    // its own request (a log line carries one episode).
+    const out = active.find((d) => d.throttle) ?? active.find((d) => d.response === "challenge") ?? active[0];
+    const episode = active.find((d) => d.episode)?.episode;
+    if (episode?.kind === "password_spray") this.sprayReported = true;
+    else if (episode) this.episodeReported = true;
+    return { response: out.response, throttle: out.throttle, reason: out.reason, ...(episode ? { episode } : {}) };
   }
 
-  /** Current login-defence state, for status(). */
-  defenceState(): { active: boolean; until: string | null; stats: StuffingStats | null } {
+  /** Current login-defence state, for status(). `active` covers both kinds of attack. */
+  defenceState(): { active: boolean; until: string | null; stats: StuffingStats | null; spray: StuffingStats | null } {
     const now = this.clock();
     const stats = this.stuffing(now);
-    const active = now <= this.defenceUntil;
-    return { active, until: active ? new Date(this.defenceUntil).toISOString() : null, stats: active ? stats : null };
+    const stuffing = now <= this.defenceUntil;
+    const spraying = now <= this.sprayUntil;
+    const until = Math.max(stuffing ? this.defenceUntil : 0, spraying ? this.sprayUntil : 0);
+    return {
+      active: stuffing || spraying,
+      until: until ? new Date(until).toISOString() : null,
+      stats: stuffing ? stats : null,
+      spray: spraying ? this.sprayStats : null,
+    };
   }
 
   private onPaths(rule: OutcomeRule, path: string): boolean {
